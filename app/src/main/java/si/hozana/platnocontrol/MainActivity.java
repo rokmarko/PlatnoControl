@@ -29,6 +29,9 @@ import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.TextView;
 
 /**
  * Shows two WebViews side by side:
@@ -42,7 +45,15 @@ public class MainActivity extends Activity {
     private static final String REMOTE_URL = "https://platno.hozana.si/remote.php";
     private static final String PREFS = "platno";
     private static final String KEY_KIOSK_IP = "kiosk_ip";
+    private static final String KEY_VNC_SCALE = "vnc_scale";
     private static final long VNC_RETRY_MS = 5000;
+    private static final float MIN_SCALE = 1.0f;
+    private static final float MAX_SCALE = 3.0f;
+    private static final int SCALE_STEPS = 200; // 0.01 per step
+
+    /** Horizontal stretch of the VNC WebView relative to its pane (1.0 = fit whole screen). */
+    private float vncScale = MIN_SCALE;
+    private boolean imeVisible = false;
 
     private WebView remoteView;
     private WebView vncView;
@@ -58,6 +69,7 @@ public class MainActivity extends Activity {
 
         CookieManager.getInstance().setAcceptCookie(true);
         keepOutOfSystemBars();
+        vncScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, prefs().getFloat(KEY_VNC_SCALE, MIN_SCALE)));
 
         remoteView = createRemoteView();
         vncPane = createVncPane();
@@ -91,6 +103,7 @@ public class MainActivity extends Activity {
 
         remoteContainer.addView(remoteView, matchParent());
         vncContainer.addView(vncPane, matchParent());
+        vncContainer.setVisibility(shouldHideVnc() ? View.GONE : View.VISIBLE);
 
         if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT) {
             // VNC preview gets a 16:9 box matching the screen width.
@@ -115,18 +128,42 @@ public class MainActivity extends Activity {
      * On older versions the system already lays content out between the bars.
      */
     private void keepOutOfSystemBars() {
+        final View content = findViewById(android.R.id.content);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            // Pre-Android 11: adjustResize shrinks the content; a large shrink means keyboard.
+            content.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                int screenH = v.getRootView().getHeight();
+                setImeVisible(screenH - (b - t) > screenH / 4);
+            });
             return;
         }
-        View content = findViewById(android.R.id.content);
         content.setOnApplyWindowInsetsListener((v, insets) -> {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
                     | WindowInsets.Type.displayCutout()
                     | WindowInsets.Type.ime());
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            setImeVisible(insets.isVisible(WindowInsets.Type.ime()));
             return WindowInsets.CONSUMED;
         });
         content.requestApplyInsets();
+    }
+
+    /** In portrait the VNC preview sits below the remote, so the keyboard would push it up. */
+    private boolean shouldHideVnc() {
+        return imeVisible
+                && getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+    }
+
+    /** Hides the VNC preview (portrait only) while the soft keyboard is up. */
+    private void setImeVisible(boolean visible) {
+        imeVisible = visible;
+        View vncContainer = findViewById(R.id.vnc_container);
+        if (vncContainer != null) {
+            int vis = shouldHideVnc() ? View.GONE : View.VISIBLE;
+            if (vncContainer.getVisibility() != vis) {
+                vncContainer.setVisibility(vis);
+            }
+        }
     }
 
     private static void detach(View v) {
@@ -292,34 +329,70 @@ public class MainActivity extends Activity {
         input.setHint(R.string.kiosk_ip_hint);
         input.setText(getKioskIp());
         input.setSelection(input.getText().length());
+        TextView ipLabel = new TextView(this);
+        ipLabel.setText(R.string.kiosk_ip_title);
 
-        FrameLayout wrap = new FrameLayout(this);
+        // Preview scale slider: progress 0..SCALE_STEPS maps to MIN_SCALE..MAX_SCALE.
+        final float originalScale = vncScale;
+        final TextView scaleLabel = new TextView(this);
+        final SeekBar scaleBar = new SeekBar(this);
+        scaleBar.setMax(SCALE_STEPS);
+        scaleBar.setProgress(Math.round((vncScale - MIN_SCALE) / (MAX_SCALE - MIN_SCALE) * SCALE_STEPS));
+        scaleLabel.setText(getString(R.string.preview_scale, vncScale));
+        scaleBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                vncScale = MIN_SCALE + (MAX_SCALE - MIN_SCALE) * progress / SCALE_STEPS;
+                scaleLabel.setText(getString(R.string.preview_scale, vncScale));
+                applyVncScale(); // live preview
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+        });
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(20);
         wrap.setPadding(pad, dp(8), pad, 0);
+        wrap.addView(ipLabel);
         wrap.addView(input);
+        scaleLabel.setPadding(0, dp(16), 0, 0);
+        wrap.addView(scaleLabel);
+        wrap.addView(scaleBar);
+
+        final boolean[] saved = {false};
+        final Runnable save = () -> {
+            saved[0] = true;
+            prefs().edit()
+                    .putString(KEY_KIOSK_IP, input.getText().toString().trim())
+                    .putFloat(KEY_VNC_SCALE, vncScale)
+                    .apply();
+            loadVnc();
+        };
 
         final AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(R.string.kiosk_ip_title)
+                .setTitle(R.string.settings)
                 .setView(wrap)
-                .setPositiveButton(R.string.ok, (d, w) -> saveIp(input.getText().toString()))
+                .setPositiveButton(R.string.ok, (d, w) -> save.run())
                 .setNegativeButton(R.string.cancel, null)
                 .create();
         input.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_DONE) {
-                saveIp(input.getText().toString());
+                save.run();
                 dialog.dismiss();
                 return true;
             }
             return false;
         });
-        dialog.setOnDismissListener(d -> remoteView.requestFocus());
+        dialog.setOnDismissListener(d -> {
+            if (!saved[0]) {
+                vncScale = originalScale;
+                applyVncScale();
+            }
+            remoteView.requestFocus();
+        });
         dialog.show();
-    }
-
-    private void saveIp(String raw) {
-        String ip = raw.trim();
-        prefs().edit().putString(KEY_KIOSK_IP, ip).apply();
-        loadVnc();
     }
 
     // ---------------------------------------------------------------- lifecycle
