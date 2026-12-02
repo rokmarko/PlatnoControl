@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -33,6 +34,11 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+
 /**
  * Shows two WebViews side by side:
  *  - the remote control page (interactive, receives all input)
@@ -42,7 +48,11 @@ import android.widget.TextView;
  */
 public class MainActivity extends Activity {
 
-    private static final String REMOTE_URL = "https://platno.hozana.si/remote.php";
+    private static final String TAG = "PlatnoControl";
+    private static final String REMOTE_HOST = "platno.hozana.si";
+    private static final String REMOTE_PATH = "/remote.php";
+    private static final String REMOTE_URL = "https://" + REMOTE_HOST + REMOTE_PATH;
+    private static final String SHORTCUTS_ASSET = "remote_shortcuts.js";
     private static final String PREFS = "platno";
     private static final String KEY_KIOSK_IP = "kiosk_ip";
     private static final String KEY_VNC_SCALE = "vnc_scale";
@@ -54,6 +64,8 @@ public class MainActivity extends Activity {
     /** Horizontal stretch of the VNC WebView relative to its pane (1.0 = fit whole screen). */
     private float vncScale = MIN_SCALE;
     private boolean imeVisible = false;
+    /** Keyboard-shortcut script for remote.php, loaded lazily from assets. */
+    private String shortcutsJs;
 
     private WebView remoteView;
     private WebView vncView;
@@ -202,10 +214,40 @@ public class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return false; // keep all navigation inside the app
             }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                injectShortcuts(view, url);
+            }
         });
         wv.setFocusable(true);
         wv.setFocusableInTouchMode(true);
         return wv;
+    }
+
+    /** Injects the keyboard-shortcut script into remote.php (once per page load). */
+    private void injectShortcuts(WebView view, String url) {
+        Uri u = Uri.parse(url);
+        if (!REMOTE_HOST.equals(u.getHost()) || !REMOTE_PATH.equals(u.getPath())) {
+            return;
+        }
+        if (shortcutsJs == null) {
+            try (InputStream in = getAssets().open(SHORTCUTS_ASSET)) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+                shortcutsJs = out.toString(StandardCharsets.UTF_8.name());
+            } catch (IOException e) {
+                Log.e(TAG, "Cannot read " + SHORTCUTS_ASSET, e);
+                return;
+            }
+        }
+        view.evaluateJavascript(
+                "if (!window.__platnoShortcuts) { window.__platnoShortcuts = true;\n"
+                        + shortcutsJs + "\n}", null);
     }
 
     @SuppressLint("ClickableViewAccessibility")
