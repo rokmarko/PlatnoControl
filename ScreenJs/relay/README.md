@@ -50,8 +50,9 @@ network and show a live copy of the screen, without VNC and without waiting for 
    means phone, relay and screen are all connected (orange = relay ok, screen.php not connected;
    red = relay unreachable).
 
-Optional token: set `PLATNO_RELAY_TOKEN=...` in the unit, `LAN_TOKEN` in the userscript and
-"LAN token" in the app to the same value.
+Optional token: set `PLATNO_RELAY_TOKEN=...` in the unit and "LAN token" in the app to the same
+value. Only phones need it; the userscript needs no change (the screen is accepted only from the kiosk
+itself with platno's Origin).
 
 Nothing needs a human after this: systemd restarts the relay, the userscript and the mirror reconnect
 forever with back-off (max 15 s), and a reloaded screen re-sends its CSS and DOM.
@@ -68,7 +69,7 @@ forever with back-off (max 15 s), and a reloaded screen re-sends its CSS and DOM
 
 | direction | message |
 |---|---|
-| any → relay | `{"type":"hello","role":"screen"\|"phone","token":"…"}` (first frame) |
+| any → relay | `{"type":"hello","role":"screen"\|"phone","token":"…"}` (first frame; token checked for phones only) |
 | phone → screen | `{"type":"command","id":"…","command":"song\|toggle\|page_down\|page_up\|special","payload":"…"}`; same `command`/`payload` as the server's `poll_remote_command` |
 | screen → phones | `{"type":"ack"\|"nack","id":"…"}` |
 | screen → phones | `{"type":"css","url":…,"text":…,"links":[…]}` / `{"type":"dom","html":…,"root":{class,style},"body":{class,style},"w":…,"h":…}` / `{"type":"state","song":…,"title":…,…}` |

@@ -7,7 +7,7 @@ Wants=network-online.target
 
 [Service]
 ExecStart=/usr/bin/python3 %h/platno-relay/platno_relay.py
-# Optional shared secret; set the same value in the userscript (LAN_TOKEN) and in the app.
+# Optional shared secret for phones; set the same value as "LAN token" in the app.
 Environment=PLATNO_RELAY_TOKEN=
 Environment=PLATNO_RELAY_PORT=8765
 Restart=always

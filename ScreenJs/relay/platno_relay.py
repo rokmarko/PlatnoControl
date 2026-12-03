@@ -284,7 +284,8 @@ async def serve_ws(relay, reader, writer, peer, headers):
         role = hello.get("role")
         if hello.get("type") != "hello" or role not in ("screen", "phone"):
             raise Closed("no hello")
-        if relay.token and hello.get("token") != relay.token:
+        if role == "phone" and relay.token and hello.get("token") != relay.token:
+            # Only phones need the token: the screen is already limited to this PC + platno's Origin.
             c.send({"type": "error", "reason": "bad token"})
             raise Closed("bad token")
         if role == "screen":
@@ -341,7 +342,7 @@ def main():
     ap.add_argument("--bind", default=os.environ.get("PLATNO_RELAY_BIND", "0.0.0.0"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("PLATNO_RELAY_PORT", "8765")))
     ap.add_argument("--token", default=os.environ.get("PLATNO_RELAY_TOKEN", ""),
-                    help="shared secret both sides must send (empty = no check)")
+                    help="shared secret phones must send (empty = no check); the screen is checked by address + Origin instead")
     ap.add_argument("--screen-origin", action="append",
                     default=None,
                     help="allowed Origin for the screen role (repeatable; default https://platno.hozana.si)")

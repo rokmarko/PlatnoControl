@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Platno - screen (LAN link + remote poller)
 // @namespace    https://platno.hozana.si/
-// @version      2.1.1
+// @version      2.1.2
 // @description  Receives remote commands directly over the local LAN (via the platno_relay.py daemon on this PC) and pushes a live DOM mirror of the screen to the phone. Keeps its own server poll loop as a fallback (1 s for 15 min, then 4 s); commands already received over the LAN are not executed a second time when the server echoes them. The screen always starts empty.
 // @match        https://platno.hozana.si/screen.php*
 // @run-at       document-start
@@ -39,7 +39,8 @@
     // LAN link (relay daemon on this PC, see ScreenJs/relay/README.md)
     const LAN_ENABLED     = !/[?&]lan=0\b/.test(location.search);   // screen.php?lan=0 turns it off
     const LAN_URL         = 'ws://127.0.0.1:8765/ws';
-    const LAN_TOKEN       = '';                    // same as the relay's --token (empty = none)
+    const LAN_TOKEN       = '';                    // not needed: the relay checks the token for phones only
+    const REFUSED_WAIT_MS = 5000;                  // relay refused this screen: don't hammer it
     const ECHO_WINDOW_MS  = 30000;                 // a LAN command's server echo is ignored within this time
     const QUEUE_MAX_AGE   = 10000;                 // LAN commands that arrive before the page is ready wait at most this long
     const LAN_PING_MS     = 15000;
@@ -277,7 +278,7 @@
             if (!m || typeof m !== 'object') return;
             if (m.type === 'command') onLanCommand(m);
             else if (m.type === 'replaced') { backoff = REPLACED_WAIT_MS; log('replaced by another screen'); }
-            else if (m.type === 'error') console.warn('[platno-screen] relay refused:', m.reason);
+            else if (m.type === 'error') { backoff = REFUSED_WAIT_MS; console.warn('[platno-screen] relay refused:', m.reason); }
         };
         ws.onclose = function () { ws = null; wsReady = false; lanRetry(); };
         ws.onerror = function () { /* onclose follows */ };
