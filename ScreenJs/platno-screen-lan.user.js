@@ -20,7 +20,7 @@
     window.__platnoRemotePoller = true;
 
     // ---------------- Config ----------------
-    const FAST_MS               = 1000;            // poll interval while "fast"
+    const FAST_MS               = 2000;            // poll interval while "fast"
     const SLOW_MS               = 4000;            // poll interval afterwards (also used after errors)
     const FAST_WINDOW_MS        = 15 * 60 * 1000;  // fast period after start
     const FAST_AFTER_COMMAND    = true;            // a received command restarts the fast period (false = strictly once after start)
@@ -47,6 +47,7 @@
     // DOM mirror
     const MIRROR_SELECTOR = 'body';                // what to mirror (the whole visible screen)
     const MIRROR_MIN_MS   = 150;                   // at most one snapshot per this interval
+    const SCROLL_MIN_MS   = 50;                    // scroll positions are sent separately, more often
     const IMG_MAX_PX      = 1280;                  // images are inlined (downscaled) so the phone needs no login
     const IMG_CACHE_MAX   = 30;
 
@@ -293,10 +294,15 @@
     // ---------------- DOM mirror ----------------
     let mirrorTimer = null, lastMirrorAt = 0, lastDomJson = '', lastStateJson = '', cssSig = '';
     const imgCache = new Map();                   // absolute src -> data URL ('' while loading)
+    // Scrolling changes no DOM, so it is sent as its own small message. Every scrollable element
+    // gets a stable id (data-msid) in the snapshot; the scroll message carries their positions.
+    const scrollIds = new WeakMap();              // element -> id
+    let scrollSeq = 0, scrollables = [];          // [[id, element], ...] of the last snapshot
+    let scrollTimer = null, lastScrollAt = 0, lastScrollJson = '';
 
     function scheduleMirror(now) {
         if (!wsReady) return;
-        if (now) lastDomJson = lastStateJson = '';
+        if (now) lastDomJson = lastStateJson = lastScrollJson = '';
         if (mirrorTimer) return;
         const wait = Math.max(0, MIRROR_MIN_MS - (Date.now() - lastMirrorAt));
         mirrorTimer = setTimeout(function () {
@@ -320,8 +326,39 @@
             html: root === document.body ? snapshot(root) : snapshot(root, true)
         };
         const json = JSON.stringify(msg);
-        if (json !== lastDomJson) { lastDomJson = json; ws.send(json); }
+        if (json !== lastDomJson) { lastDomJson = json; lastScrollJson = ''; ws.send(json); }
+        sendScroll();
         sendState();
+    }
+
+    function scheduleScroll() {
+        if (!wsReady || scrollTimer) return;
+        const wait = Math.max(0, SCROLL_MIN_MS - (Date.now() - lastScrollAt));
+        scrollTimer = setTimeout(function () {
+            scrollTimer = null;
+            lastScrollAt = Date.now();
+            sendScroll();
+        }, wait);
+    }
+
+    function sendScroll() {
+        const se = document.scrollingElement || document.documentElement;
+        const els = {};
+        for (const [id, el] of scrollables) {
+            if (el.isConnected && (el.scrollTop || el.scrollLeft)) els[id] = [el.scrollTop, el.scrollLeft];
+        }
+        const msg = { type: 'scroll', y: se.scrollTop, x: se.scrollLeft, els: els };
+        const json = JSON.stringify(msg);
+        if (json !== lastScrollJson) { lastScrollJson = json; lanSend(msg); }
+    }
+
+    function onScroll(e) {
+        const t = e.target;
+        if (t === document || t === document.documentElement || t === document.body || scrollIds.has(t)) {
+            scheduleScroll();
+        } else {
+            scheduleMirror();                     // became scrollable after the last snapshot
+        }
     }
 
     function attrsOf(el) {
@@ -356,6 +393,7 @@
     // Serialized copy of what is visible: no scripts, no hidden parts, absolute URLs,
     // images/canvases inlined as data URLs.
     function snapshot(root, outer) {
+        scrollables = [];
         const clone = root.cloneNode(true);
         walk(root, clone);
         return outer ? clone.outerHTML : clone.innerHTML;
@@ -396,7 +434,12 @@
             for (const a of Array.from(d.attributes)) {
                 if (/^on/i.test(a.name)) d.removeAttribute(a.name);
             }
-            if (s.scrollTop) d.setAttribute('data-scroll-top', String(s.scrollTop));
+            if (s.scrollHeight > s.clientHeight + 1 || s.scrollWidth > s.clientWidth + 1) {
+                let id = scrollIds.get(s);
+                if (!id) { id = ++scrollSeq; scrollIds.set(s, id); }
+                d.setAttribute('data-msid', String(id));
+                scrollables.push([id, s]);
+            }
             if (s.children.length) walk(s, d);
         }
     }
@@ -480,6 +523,8 @@
         });
         window.addEventListener('resize', function () { scheduleMirror(); });
         document.addEventListener('transitionend', function () { scheduleMirror(); }, true);
+        document.addEventListener('scroll', onScroll, true);                     // capture: element scrolls too
+        document.addEventListener('scrollend', function () { scheduleScroll(); }, true);
         scheduleMirror(true);
     }
 

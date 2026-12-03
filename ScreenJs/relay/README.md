@@ -72,7 +72,8 @@ forever with back-off (max 15 s), and a reloaded screen re-sends its CSS and DOM
 | phone → screen | `{"type":"command","id":"…","command":"song\|toggle\|page_down\|page_up\|special","payload":"…"}`; same `command`/`payload` as the server's `poll_remote_command` |
 | screen → phones | `{"type":"ack"\|"nack","id":"…"}` |
 | screen → phones | `{"type":"css","url":…,"text":…,"links":[…]}` / `{"type":"dom","html":…,"root":{class,style},"body":{class,style},"w":…,"h":…}` / `{"type":"state","song":…,"title":…,…}` |
-| relay → phone | `{"type":"status","screen":true\|false}`; on connect the last css/state/dom are replayed |
+| screen → phones | `{"type":"scroll","y":…,"x":…,"els":{"<msid>":[top,left]}}`: scroll positions, sent separately (≤ every 50 ms) because scrolling changes no DOM; `msid` is the `data-msid` the snapshot puts on every scrollable element |
+| relay → phone | `{"type":"status","screen":true\|false}`; on connect the last css/state/dom/scroll are replayed. Any other screen message is forwarded to the phones as is |
 | relay → screen | `{"type":"replaced"}` (another screen.php took over; the old one waits 60 s) |
 | any ↔ relay | `{"type":"ping"}` → `{"type":"pong"}` (app-level keepalive; the relay also sends WS pings) |
 

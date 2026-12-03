@@ -34,6 +34,7 @@ PING_EVERY = 15                    # seconds between protocol pings
 IDLE_TIMEOUT = 45                  # drop a peer that sent nothing (not even a pong) for this long
 QUEUE_MAX = 64                     # per-client outgoing queue; a stuck client is dropped
 HELLO_TIMEOUT = 10
+CACHED = ("css", "state", "dom", "scroll")    # replayed to a new phone, in this order
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = {"/mirror.html": ("mirror.html", "text/html; charset=utf-8")}
@@ -144,7 +145,7 @@ class Relay:
         self.screen_origins = screen_origins
         self.screen = None
         self.phones = set()
-        self.cache = {}                     # type -> last message (css, dom, state)
+        self.cache = {}                     # type -> last message (css, dom, state, scroll)
 
     def status(self):
         return {"type": "status", "screen": self.screen is not None}
@@ -164,11 +165,12 @@ class Relay:
                 self.screen.close()
             self.screen = c
             self.cache.pop("dom", None)     # the new page sends a fresh snapshot right away
+            self.cache.pop("scroll", None)
             self.broadcast(self.status())
         else:
             self.phones.add(c)
             c.send(self.status())
-            for kind in ("css", "state", "dom"):
+            for kind in CACHED:
                 if kind in self.cache:
                     c.send(self.cache[kind])
         log.info("%s connected from %s (phones=%d)", c.role, c.peer, len(self.phones))
@@ -190,10 +192,11 @@ class Relay:
                 c.send({"type": "nack", "id": msg.get("id"), "reason": "no screen"})
             else:
                 self.screen.send(msg)
-        elif c.role == "screen" and t in ("css", "dom", "state"):
-            self.cache[t] = msg
-            self.broadcast(msg)
-        elif c.role == "screen" and t in ("ack", "nack"):
+        elif c.role == "screen" and isinstance(t, str) and t not in ("hello", "command"):
+            # Everything else the screen sends goes to all phones; the latest of each
+            # CACHED kind is kept for phones that connect later.
+            if t in CACHED:
+                self.cache[t] = msg
             self.broadcast(msg)
 
 

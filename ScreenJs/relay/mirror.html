@@ -39,7 +39,7 @@
 
     var ws = null, ready = false, screenUp = false, backoff = 1000;
     var lastRx = 0, size = { w: 1920, h: 1080 };
-    var css = null, dom = null, pageUrl = 'about:blank';
+    var css = null, dom = null, scroll = null, pageUrl = 'about:blank';
 
     // ------------------------------------------------------------ rendering
     function doc() { return frame.contentDocument; }
@@ -62,7 +62,7 @@
             html += '<link rel="stylesheet" href="' + escAttr(href) + '">';
         });
         html += '<style id="__page"></style>'
-            + '<style>html,body{overflow:hidden!important}*{animation-play-state:paused!important;caret-color:transparent!important}</style>'
+            + '<style>html,body{overflow:hidden!important}*{animation-play-state:paused!important;caret-color:transparent!important;scroll-behavior:auto!important}</style>'
             + '</head><body></body></html>';
         d.open(); d.write(html); d.close();
         d.getElementById('__page').textContent = css.text || '';
@@ -75,8 +75,22 @@
         setAttrs(d.documentElement, dom.root);
         setAttrs(d.body, dom.body);
         d.body.innerHTML = dom.html || '';
-        Array.prototype.forEach.call(d.querySelectorAll('[data-scroll-top]'), function (el) {
-            el.scrollTop = +el.getAttribute('data-scroll-top') || 0;
+        applyScroll();
+    }
+
+    // Scroll positions come separately (scrolling changes no DOM). Elements are matched by the
+    // data-msid the screen put on every scrollable element in its snapshot.
+    function applyScroll() {
+        var d = doc();
+        if (!d || !d.body || !scroll) return;
+        var se = d.scrollingElement || d.documentElement;
+        se.scrollTop = scroll.y || 0;
+        se.scrollLeft = scroll.x || 0;
+        var els = scroll.els || {};
+        Array.prototype.forEach.call(d.querySelectorAll('[data-msid]'), function (el) {
+            var p = els[el.getAttribute('data-msid')];
+            el.scrollTop = p ? p[0] : 0;
+            el.scrollLeft = p ? p[1] : 0;
         });
     }
 
@@ -120,6 +134,10 @@
                 if (m.w && m.h && (m.w !== size.w || m.h !== size.h)) { size = { w: m.w, h: m.h }; fit(); }
                 if (css) applyDom();
                 break;
+            case 'scroll':
+                scroll = m;
+                applyScroll();
+                return;                       // nothing else changes: skip the status refresh
             case 'error':
                 console.warn('[mirror] relay refused:', m.reason);
                 break;
