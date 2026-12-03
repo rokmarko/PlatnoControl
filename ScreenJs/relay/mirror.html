@@ -64,7 +64,8 @@
         html += '<style id="__page"></style>'
             + '<style>html,body{overflow:hidden!important}*{animation-play-state:paused!important;caret-color:transparent!important;scroll-behavior:auto!important}</style>'
             + '</head><body></body></html>';
-        d.open(); d.write(html); d.close();
+        d.open(); d.write(html); d.close();       // open() drops listeners: add them again
+        watchLayout(d);
         d.getElementById('__page').textContent = css.text || '';
         applyDom();
     }
@@ -80,18 +81,42 @@
 
     // Scroll positions come separately (scrolling changes no DOM). Elements are matched by the
     // data-msid the screen put on every scrollable element in its snapshot.
-    function applyScroll() {
+    // Returns true when every position took. A position is clamped while the content is still
+    // shorter than on the screen (inlined images decoding, stylesheets or fonts still loading).
+    function setScroll() {
         var d = doc();
-        if (!d || !d.body || !scroll) return;
-        var se = d.scrollingElement || d.documentElement;
-        se.scrollTop = scroll.y || 0;
-        se.scrollLeft = scroll.x || 0;
+        if (!d || !d.body || !scroll) return true;
+        var ok = true;
+        function put(el, top, left) {
+            if (Math.abs(el.scrollTop - top) > 0.5) el.scrollTop = top;
+            if (Math.abs(el.scrollLeft - left) > 0.5) el.scrollLeft = left;
+            if (Math.abs(el.scrollTop - top) > 1 || Math.abs(el.scrollLeft - left) > 1) ok = false;
+        }
+        put(d.scrollingElement || d.documentElement, scroll.y || 0, scroll.x || 0);
         var els = scroll.els || {};
         Array.prototype.forEach.call(d.querySelectorAll('[data-msid]'), function (el) {
             var p = els[el.getAttribute('data-msid')];
-            el.scrollTop = p ? p[0] : 0;
-            el.scrollLeft = p ? p[1] : 0;
+            put(el, p ? p[0] : 0, p ? p[1] : 0);
         });
+        return ok;
+    }
+
+    // Apply now, then keep re-applying for a while each frame until the layout has grown enough.
+    var SETTLE_MS = 3000, settleUntil = 0, settling = false;
+    function applyScroll() {
+        settleUntil = Date.now() + SETTLE_MS;
+        if (setScroll() || settling) return;
+        settling = true;
+        requestAnimationFrame(function step() {
+            if (setScroll() || Date.now() > settleUntil) { settling = false; return; }
+            requestAnimationFrame(step);
+        });
+    }
+
+    // Late loads inside the frame change the layout: re-apply right after each one.
+    function watchLayout(d) {
+        d.addEventListener('load', applyScroll, true);          // img, link (capture: load doesn't bubble)
+        if (d.fonts && d.fonts.addEventListener) d.fonts.addEventListener('loadingdone', applyScroll);
     }
 
     function fit() {
