@@ -7,4 +7,9 @@
     <string name="settings">Settings</string>
     <string name="forget_login">Forget login</string>
     <string name="preview_scale">Preview zoom: %1$.2f× (clips left/right)</string>
+    <string name="preview_mode">Preview</string>
+    <string name="preview_mode_mirror">LAN mirror</string>
+    <string name="preview_mode_vnc">VNC</string>
+    <string name="lan_token_title">LAN token (optional)</string>
+    <string name="lan_token_hint">same as the relay\'s --token</string>
 </resources>

@@ -33,6 +33,8 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
@@ -46,7 +48,12 @@ import java.nio.charset.StandardCharsets;
 /**
  * Shows two WebViews side by side:
  *  - the remote control page (interactive, receives all input)
- *  - a noVNC preview of the kiosk (display only)
+ *  - a preview of the kiosk (display only): either the LAN mirror served by the kiosk's
+ *    platno_relay.py (live copy of screen.php's DOM) or a noVNC view
+ *
+ * In mirror mode every command remote.php sends to the server is also sent over the LAN
+ * (remote.php -> lan_bridge.js -> PlatnoLanOut -> mirror page's WebSocket -> relay -> screen),
+ * so the screen reacts at once; the screen script ignores the server's later echo.
  *
  * The WebViews are created once and re-parented on rotation so neither page reloads.
  */
@@ -62,9 +69,16 @@ public class MainActivity extends Activity {
     private static final String SCREEN_PATH = "/screen.php";
     private static final String LOGIN_BRIDGE = "PlatnoLogin";
     private static final String SHORTCUTS_ASSET = "remote_shortcuts.js";
+    private static final String LAN_BRIDGE_ASSET = "lan_bridge.js";
+    private static final String LAN_OUT_BRIDGE = "PlatnoLanOut";
+    private static final int RELAY_PORT = 8765;
     private static final String PREFS = "platno";
     private static final String KEY_KIOSK_IP = "kiosk_ip";
     private static final String KEY_VNC_SCALE = "vnc_scale";
+    private static final String KEY_PREVIEW_MODE = "preview_mode";
+    private static final String KEY_LAN_TOKEN = "lan_token";
+    private static final String MODE_MIRROR = "mirror";
+    private static final String MODE_VNC = "vnc";
     private static final long VNC_RETRY_MS = 5000;
     private static final float MIN_SCALE = 1.0f;
     private static final float MAX_SCALE = 3.0f;
@@ -73,8 +87,8 @@ public class MainActivity extends Activity {
     /** Horizontal stretch of the VNC WebView relative to its pane (1.0 = fit whole screen). */
     private float vncScale = MIN_SCALE;
     private boolean imeVisible = false;
-    /** Keyboard-shortcut script for remote.php, loaded lazily from assets. */
-    private String shortcutsJs;
+    /** Scripts injected into remote.php, loaded lazily from assets (name -> source). */
+    private final java.util.Map<String, String> assetJs = new java.util.HashMap<>();
 
     private LoginStore loginStore;
     /** Login typed on auth.php; saved only once the site accepts it. */
@@ -91,7 +105,7 @@ public class MainActivity extends Activity {
     private FrameLayout vncPane;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable vncRetry = this::loadVnc;
+    private final Runnable vncRetry = this::loadPreview;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -111,7 +125,7 @@ public class MainActivity extends Activity {
         if (getKioskIp().isEmpty()) {
             showSettingsDialog();
         } else {
-            loadVnc();
+            loadPreview();
         }
     }
 
@@ -229,6 +243,7 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
         wv.setWebChromeClient(new WebChromeClient());
         wv.addJavascriptInterface(new LoginBridge(), LOGIN_BRIDGE);
+        wv.addJavascriptInterface(new LanOutBridge(), LAN_OUT_BRIDGE);
         wv.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -258,7 +273,10 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                injectShortcuts(view, url);
+                if (isRemotePage(url)) {
+                    injectAsset(view, SHORTCUTS_ASSET, "__platnoShortcuts");
+                    injectAsset(view, LAN_BRIDGE_ASSET, "__platnoLanBridge");
+                }
                 injectLogin(view, url);
             }
         });
@@ -267,29 +285,50 @@ public class MainActivity extends Activity {
         return wv;
     }
 
-    /** Injects the keyboard-shortcut script into remote.php (once per page load). */
-    private void injectShortcuts(WebView view, String url) {
+    private static boolean isRemotePage(String url) {
         Uri u = Uri.parse(url);
-        if (!REMOTE_HOST.equals(u.getHost()) || !REMOTE_PATH.equals(u.getPath())) {
-            return;
-        }
-        if (shortcutsJs == null) {
-            try (InputStream in = getAssets().open(SHORTCUTS_ASSET)) {
+        return REMOTE_HOST.equals(u.getHost()) && REMOTE_PATH.equals(u.getPath());
+    }
+
+    /** Injects a script from assets into the page, once per page load (guarded by a window flag). */
+    private void injectAsset(WebView view, String asset, String guard) {
+        String js = assetJs.get(asset);
+        if (js == null) {
+            try (InputStream in = getAssets().open(asset)) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = in.read(buf)) > 0) {
                     out.write(buf, 0, n);
                 }
-                shortcutsJs = out.toString(StandardCharsets.UTF_8.name());
+                js = out.toString(StandardCharsets.UTF_8.name());
+                assetJs.put(asset, js);
             } catch (IOException e) {
-                Log.e(TAG, "Cannot read " + SHORTCUTS_ASSET, e);
+                Log.e(TAG, "Cannot read " + asset, e);
                 return;
             }
         }
         view.evaluateJavascript(
-                "if (!window.__platnoShortcuts) { window.__platnoShortcuts = true;\n"
-                        + shortcutsJs + "\n}", null);
+                "if (!window." + guard + ") { window." + guard + " = true;\n" + js + "\n}", null);
+    }
+
+    // ---------------------------------------------------------------- LAN commands
+
+    /** Called by lan_bridge.js in remote.php with a copy of each command sent to the server. */
+    private final class LanOutBridge {
+        @JavascriptInterface
+        public void send(String json) {
+            if (json == null || json.length() > 4096) {
+                return;
+            }
+            handler.post(() -> {
+                if (isMirrorMode() && vncView != null) {
+                    // The mirror page owns the WebSocket to the kiosk relay.
+                    vncView.evaluateJavascript(
+                            "window.platnoLan && window.platnoLan.send(" + JSONObject.quote(json) + ")", null);
+                }
+            });
+        }
     }
 
     // ---------------------------------------------------------------- saved login
@@ -358,6 +397,7 @@ public class MainActivity extends Activity {
     private FrameLayout createVncPane() {
         vncView = new WebView(this);
         configure(vncView);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(vncView, true);
         vncView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -420,13 +460,14 @@ public class MainActivity extends Activity {
      * pane height; the overflow on the left and right is clipped by the pane.
      */
     private void applyVncScale() {
+        float scale = isMirrorMode() ? MIN_SCALE : vncScale;   // the mirror page fits itself
         int w = vncPane.getWidth();
         int h = vncPane.getHeight();
         if (w == 0 || h == 0) {
             return;
         }
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) vncView.getLayoutParams();
-        int newW = Math.round(w * vncScale);
+        int newW = Math.round(w * scale);
         if (lp.width != newW || lp.height != h) {
             lp.width = newW;
             lp.height = h;
@@ -435,11 +476,24 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void loadVnc() {
+    private void loadPreview() {
         handler.removeCallbacks(vncRetry);
+        applyVncScale();
         String ip = getKioskIp();
         if (ip.isEmpty()) {
             vncView.loadUrl("about:blank");
+            return;
+        }
+        if (isMirrorMode()) {
+            Uri.Builder b = new Uri.Builder()
+                    .scheme("http")
+                    .encodedAuthority(ip + ":" + RELAY_PORT)
+                    .path("mirror.html");
+            String token = getLanToken();
+            if (!token.isEmpty()) {
+                b.appendQueryParameter("token", token);
+            }
+            vncView.loadUrl(b.build().toString());
             return;
         }
         String url = new Uri.Builder()
@@ -467,6 +521,14 @@ public class MainActivity extends Activity {
         return prefs().getString(KEY_KIOSK_IP, "").trim();
     }
 
+    private String getLanToken() {
+        return prefs().getString(KEY_LAN_TOKEN, "").trim();
+    }
+
+    private boolean isMirrorMode() {
+        return !MODE_VNC.equals(prefs().getString(KEY_PREVIEW_MODE, MODE_MIRROR));
+    }
+
     private void showSettingsDialog() {
         final EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
@@ -477,6 +539,31 @@ public class MainActivity extends Activity {
         input.setSelection(input.getText().length());
         TextView ipLabel = new TextView(this);
         ipLabel.setText(R.string.kiosk_ip_title);
+
+        // Preview mode: LAN mirror (default) or noVNC.
+        TextView modeLabel = new TextView(this);
+        modeLabel.setText(R.string.preview_mode);
+        modeLabel.setPadding(0, dp(16), 0, 0);
+        final RadioGroup modeGroup = new RadioGroup(this);
+        modeGroup.setOrientation(RadioGroup.HORIZONTAL);
+        final RadioButton mirrorBtn = new RadioButton(this);
+        mirrorBtn.setId(View.generateViewId());
+        mirrorBtn.setText(R.string.preview_mode_mirror);
+        final RadioButton vncBtn = new RadioButton(this);
+        vncBtn.setId(View.generateViewId());
+        vncBtn.setText(R.string.preview_mode_vnc);
+        modeGroup.addView(mirrorBtn);
+        modeGroup.addView(vncBtn);
+        modeGroup.check(isMirrorMode() ? mirrorBtn.getId() : vncBtn.getId());
+
+        TextView tokenLabel = new TextView(this);
+        tokenLabel.setText(R.string.lan_token_title);
+        tokenLabel.setPadding(0, dp(16), 0, 0);
+        final EditText tokenInput = new EditText(this);
+        tokenInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        tokenInput.setSingleLine(true);
+        tokenInput.setHint(R.string.lan_token_hint);
+        tokenInput.setText(getLanToken());
 
         // Preview scale slider: progress 0..SCALE_STEPS maps to MIN_SCALE..MAX_SCALE.
         final float originalScale = vncScale;
@@ -503,9 +590,23 @@ public class MainActivity extends Activity {
         wrap.setPadding(pad, dp(8), pad, 0);
         wrap.addView(ipLabel);
         wrap.addView(input);
+        wrap.addView(modeLabel);
+        wrap.addView(modeGroup);
+        wrap.addView(tokenLabel);
+        wrap.addView(tokenInput);
         scaleLabel.setPadding(0, dp(16), 0, 0);
         wrap.addView(scaleLabel);
         wrap.addView(scaleBar);
+        // Zoom only applies to the VNC view; the token only to the mirror.
+        final Runnable showModeFields = () -> {
+            boolean mirror = modeGroup.getCheckedRadioButtonId() == mirrorBtn.getId();
+            scaleLabel.setVisibility(mirror ? View.GONE : View.VISIBLE);
+            scaleBar.setVisibility(mirror ? View.GONE : View.VISIBLE);
+            tokenLabel.setVisibility(mirror ? View.VISIBLE : View.GONE);
+            tokenInput.setVisibility(mirror ? View.VISIBLE : View.GONE);
+        };
+        modeGroup.setOnCheckedChangeListener((g, id) -> showModeFields.run());
+        showModeFields.run();
 
         final boolean[] saved = {false};
         final Runnable save = () -> {
@@ -513,8 +614,11 @@ public class MainActivity extends Activity {
             prefs().edit()
                     .putString(KEY_KIOSK_IP, input.getText().toString().trim())
                     .putFloat(KEY_VNC_SCALE, vncScale)
+                    .putString(KEY_PREVIEW_MODE,
+                            modeGroup.getCheckedRadioButtonId() == vncBtn.getId() ? MODE_VNC : MODE_MIRROR)
+                    .putString(KEY_LAN_TOKEN, tokenInput.getText().toString().trim())
                     .apply();
-            loadVnc();
+            loadPreview();
         };
 
         AlertDialog.Builder builder = new AlertDialog.Builder(this)

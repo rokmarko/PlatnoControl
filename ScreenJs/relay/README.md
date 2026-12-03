@@ -1,0 +1,90 @@
+# Platno LAN link
+
+Lets the Android app (Platno Control) control `screen.php` on the kiosk directly over the local
+network and show a live copy of the screen, without VNC and without waiting for the server.
+
+```
+ phone (app)                                 kiosk PC (Linux, Firefox kiosk)
+ ┌───────────────────────┐                   ┌─────────────────────────────────────────┐
+ │ remote.php WebView    │── HTTPS ─────────►│ platno.hozana.si  (unchanged, fallback) │
+ │   lan_bridge.js ──┐   │                   │        ▲ poll_remote_command            │
+ │                   ▼   │   ws://ip:8765    │        │                                │
+ │ preview WebView       │◄─────────────────►│ platno_relay.py ◄──ws://127.0.0.1──► screen.php
+ │   mirror.html         │  commands ►       │   (systemd user service)   + platno-screen-lan.user.js
+ └───────────────────────┘  ◄ DOM/css/state  └─────────────────────────────────────────┘
+```
+
+* A page in Firefox (even with a userscript) **cannot accept incoming connections**, so a tiny relay
+  (`platno_relay.py`, Python 3 standard library only) runs on the kiosk. Both sides connect *out* to it.
+* Every command is still also sent through remote.php → server. The screen runs the LAN copy at once and
+  skips the server's echo of it (matched by command + payload, within 30 s). If the relay or the Wi-Fi is
+  down the server path still works; if the internet is down the LAN path still works.
+* The phone's preview is a **DOM mirror**: the userscript sends a cleaned copy of the visible page
+  (no scripts, hidden parts removed, images inlined as data URLs) plus the page's CSS; `mirror.html`
+  renders it at the kiosk's resolution and scales it to fit. Crisp text, a few KB per change.
+
+## One-time kiosk setup
+
+1. Copy the relay and enable it as a user service:
+
+   ```sh
+   mkdir -p ~/platno-relay ~/.config/systemd/user
+   cp platno_relay.py mirror.html ~/platno-relay/
+   cp platno-relay.service ~/.config/systemd/user/
+   systemctl --user daemon-reload
+   systemctl --user enable --now platno-relay
+   sudo loginctl enable-linger "$USER"      # start at boot, even before login
+   curl http://127.0.0.1:8765/health        # -> ok screen=0 phones=0
+   ```
+
+2. Firewall (if enabled): allow TCP 8765 from the LAN, e.g. `sudo ufw allow from 192.168.0.0/16 to any port 8765 proto tcp`.
+
+3. Tampermonkey: install `ScreenJs/platno-screen-lan.user.js` and **remove/disable** the old
+   `platno-remote.user.js` (both would poll the server). Reload `screen.php`;
+   `curl http://127.0.0.1:8765/health` should now show `screen=1`.
+   If it stays `screen=0`, open the browser console on screen.php: a Content-Security-Policy
+   error about `connect-src` means Tampermonkey must be allowed to relax the page's CSP
+   (Tampermonkey → Settings → Config mode *Advanced* → *Modify existing CSP headers* → *Remove entirely*).
+
+4. App: Settings → Kiosk IP, Preview **LAN mirror**. Done: the green dot in the preview's corner
+   means phone, relay and screen are all connected (orange = relay ok, screen.php not connected;
+   red = relay unreachable).
+
+Optional token: set `PLATNO_RELAY_TOKEN=...` in the unit, `LAN_TOKEN` in the userscript and
+"LAN token" in the app to the same value.
+
+Nothing needs a human after this: systemd restarts the relay, the userscript and the mirror reconnect
+forever with back-off (max 15 s), and a reloaded screen re-sends its CSS and DOM.
+
+## Security
+
+* Only a client on the kiosk itself (127.0.0.1) whose Origin is `https://platno.hozana.si` may be the
+  *screen* (`--screen-origin` to change).
+* A browser *phone* is only accepted from the relay's own `mirror.html` (same Origin), so other web pages
+  a phone visits cannot send commands. Non-browser clients have no Origin; use the token if the LAN is
+  not trusted.
+
+## Protocol (JSON text frames on `ws://<kiosk>:8765/ws`)
+
+| direction | message |
+|---|---|
+| any → relay | `{"type":"hello","role":"screen"\|"phone","token":"…"}` (first frame) |
+| phone → screen | `{"type":"command","id":"…","command":"song\|toggle\|page_down\|page_up\|special","payload":"…"}`; same `command`/`payload` as the server's `poll_remote_command` |
+| screen → phones | `{"type":"ack"\|"nack","id":"…"}` |
+| screen → phones | `{"type":"css","url":…,"text":…,"links":[…]}` / `{"type":"dom","html":…,"root":{class,style},"body":{class,style},"w":…,"h":…}` / `{"type":"state","song":…,"title":…,…}` |
+| relay → phone | `{"type":"status","screen":true\|false}`; on connect the last css/state/dom are replayed |
+| relay → screen | `{"type":"replaced"}` (another screen.php took over; the old one waits 60 s) |
+| any ↔ relay | `{"type":"ping"}` → `{"type":"pong"}` (app-level keepalive; the relay also sends WS pings) |
+
+HTTP: `GET /mirror.html` (phone page), `GET /health`.
+
+Debug: `screen.php?lan=0` disables the LAN part of the userscript; `platno_relay.py -v` logs dropped connections.
+
+## Why not WebRTC?
+
+* **Video** (WebRTC screen capture) needs `getDisplayMedia`, which in Firefox always shows a
+  screen-share picker. It cannot be accepted reliably without a person, which breaks unattended kiosk
+  operation. A video stream would also be heavier and blurrier than mirrored text.
+* **DataChannel** would work peer-to-peer, but every (re)connect needs a signaling channel. That means
+  this relay or the platno server anyway, plus Firefox tweaks for mDNS ICE candidates. On a LAN a plain
+  WebSocket to the relay does the same job with fewer moving parts.

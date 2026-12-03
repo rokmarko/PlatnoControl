@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="sl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Platno mirror</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #stage { position: absolute; inset: 0; overflow: hidden; }
+  /* The screen's DOM is rendered at the kiosk's own size, then scaled to fit. */
+  #frame { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0;
+           background: #000; pointer-events: none; }
+  #dot { position: absolute; left: 6px; bottom: 6px; width: 10px; height: 10px; border-radius: 50%;
+         background: #b91c1c; box-shadow: 0 0 0 1px rgba(255,255,255,.4); z-index: 2; }
+  #dot.ok { background: #16a34a; }
+  #dot.noscreen { background: #d97706; }
+  #msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+         color: #888; font: 14px sans-serif; z-index: 1; }
+  .stale #frame { opacity: .45; }
+</style>
+</head>
+<body>
+<div id="stage"><iframe id="frame" sandbox="allow-same-origin" scrolling="no"></iframe></div>
+<div id="msg">Povezujem …</div>
+<div id="dot" title=""></div>
+<script>
+(function () {
+    'use strict';
+
+    var params = new URLSearchParams(location.search);
+    var TOKEN = params.get('token') || '';
+    var WS_URL = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
+    var PING_MS = 15000, DEAD_MS = 40000;
+
+    var stage = document.getElementById('stage');
+    var frame = document.getElementById('frame');
+    var dot = document.getElementById('dot');
+    var msgEl = document.getElementById('msg');
+
+    var ws = null, ready = false, screenUp = false, backoff = 1000;
+    var lastRx = 0, size = { w: 1920, h: 1080 };
+    var css = null, dom = null, pageUrl = 'about:blank';
+
+    // ------------------------------------------------------------ rendering
+    function doc() { return frame.contentDocument; }
+
+    function setAttrs(el, attrs) {
+        if (!el) return;
+        ['class', 'style'].forEach(function (a) {
+            var v = attrs && attrs[a];
+            if (v) el.setAttribute(a, v); else el.removeAttribute(a);
+        });
+    }
+
+    // Rebuild the iframe document's head (stylesheets) for the current css message.
+    function applyCss() {
+        var d = doc();
+        if (!d || !css) return;
+        var html = '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            + '<base href="' + escAttr(pageUrl) + '">';
+        (css.links || []).forEach(function (href) {
+            html += '<link rel="stylesheet" href="' + escAttr(href) + '">';
+        });
+        html += '<style id="__page"></style>'
+            + '<style>html,body{overflow:hidden!important}*{animation-play-state:paused!important;caret-color:transparent!important}</style>'
+            + '</head><body></body></html>';
+        d.open(); d.write(html); d.close();
+        d.getElementById('__page').textContent = css.text || '';
+        applyDom();
+    }
+
+    function applyDom() {
+        var d = doc();
+        if (!d || !d.body || !dom) return;
+        setAttrs(d.documentElement, dom.root);
+        setAttrs(d.body, dom.body);
+        d.body.innerHTML = dom.html || '';
+        Array.prototype.forEach.call(d.querySelectorAll('[data-scroll-top]'), function (el) {
+            el.scrollTop = +el.getAttribute('data-scroll-top') || 0;
+        });
+    }
+
+    function fit() {
+        var pw = stage.clientWidth, ph = stage.clientHeight;
+        var s = Math.min(pw / size.w, ph / size.h) || 1;
+        frame.style.width = size.w + 'px';
+        frame.style.height = size.h + 'px';
+        frame.style.transform = 'translate(' + Math.round((pw - size.w * s) / 2) + 'px,'
+            + Math.round((ph - size.h * s) / 2) + 'px) scale(' + s + ')';
+    }
+
+    function escAttr(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+
+    function showStatus() {
+        var connected = ready && ws && ws.readyState === 1;
+        dot.className = connected ? (screenUp ? 'ok' : 'noscreen') : '';
+        dot.title = connected ? (screenUp ? 'Povezano' : 'Platno ni povezano') : 'Ni povezave';
+        document.body.classList.toggle('stale', !(connected && screenUp));
+        msgEl.style.display = dom ? 'none' : 'flex';
+        msgEl.textContent = !connected ? 'Povezujem …' : (screenUp ? 'Čakam na sliko …' : 'Platno ni povezano');
+        if (window.PlatnoLan && window.PlatnoLan.setConnected) {
+            try { window.PlatnoLan.setConnected(!!(connected && screenUp)); } catch (e) { /* bridge gone */ }
+        }
+    }
+
+    // ------------------------------------------------------------ connection
+    function onMessage(m) {
+        switch (m.type) {
+            case 'status':
+                screenUp = !!m.screen;
+                break;
+            case 'css':
+                css = m;
+                if (m.url) pageUrl = m.url;
+                applyCss();
+                break;
+            case 'dom':
+                dom = m;
+                if (m.url) pageUrl = m.url;
+                if (m.w && m.h && (m.w !== size.w || m.h !== size.h)) { size = { w: m.w, h: m.h }; fit(); }
+                if (css) applyDom();
+                break;
+            case 'error':
+                console.warn('[mirror] relay refused:', m.reason);
+                break;
+        }
+        showStatus();
+    }
+
+    function connect() {
+        ready = false;
+        try { ws = new WebSocket(WS_URL); } catch (e) { return retry(); }
+        ws.onopen = function () {
+            backoff = 1000;
+            lastRx = Date.now();
+            ws.send(JSON.stringify({ type: 'hello', role: 'phone', token: TOKEN }));
+            ready = true;
+            showStatus();
+        };
+        ws.onmessage = function (ev) {
+            lastRx = Date.now();
+            var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+            if (m && typeof m === 'object') onMessage(m);
+        };
+        ws.onclose = function () { ws = null; ready = false; screenUp = false; showStatus(); retry(); };
+        ws.onerror = function () { /* onclose follows */ };
+    }
+
+    function retry() {
+        setTimeout(connect, backoff);
+        backoff = Math.min(backoff * 2, 15000);
+    }
+
+    setInterval(function () {
+        if (!ws || ws.readyState !== 1) return;
+        if (Date.now() - lastRx > DEAD_MS) { ws.close(); return; }   // silent link: start over
+        ws.send(JSON.stringify({ type: 'ping', t: Date.now() }));
+    }, PING_MS);
+
+    // ------------------------------------------------------------ API for the Android app
+    // platnoLan.send({command, payload}) -> true when handed to the relay.
+    var seq = 0;
+    window.platnoLan = {
+        send: function (cmd) {
+            if (typeof cmd === 'string') { try { cmd = JSON.parse(cmd); } catch (e) { return false; } }
+            if (!cmd || !cmd.command || !ready || !ws || ws.readyState !== 1 || !screenUp) return false;
+            ws.send(JSON.stringify({
+                type: 'command',
+                id: cmd.id || ('m' + Date.now().toString(36) + '-' + (++seq)),
+                command: String(cmd.command),
+                payload: cmd.payload == null ? '' : String(cmd.payload)
+            }));
+            return true;
+        },
+        connected: function () { return !!(ready && screenUp); }
+    };
+
+    window.addEventListener('resize', fit);
+    fit();
+    showStatus();
+    connect();
+})();
+</script>
+</body>
+</html>
