@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -21,6 +22,7 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -33,6 +35,8 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
+
+import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -52,6 +56,11 @@ public class MainActivity extends Activity {
     private static final String REMOTE_HOST = "platno.hozana.si";
     private static final String REMOTE_PATH = "/remote.php";
     private static final String REMOTE_URL = "https://" + REMOTE_HOST + REMOTE_PATH;
+    /** Login page the site redirects to when the session has expired. */
+    private static final String AUTH_PATH = "/auth.php";
+    /** Where the site sends you after a successful login. */
+    private static final String SCREEN_PATH = "/screen.php";
+    private static final String LOGIN_BRIDGE = "PlatnoLogin";
     private static final String SHORTCUTS_ASSET = "remote_shortcuts.js";
     private static final String PREFS = "platno";
     private static final String KEY_KIOSK_IP = "kiosk_ip";
@@ -67,6 +76,15 @@ public class MainActivity extends Activity {
     /** Keyboard-shortcut script for remote.php, loaded lazily from assets. */
     private String shortcutsJs;
 
+    private LoginStore loginStore;
+    /** Login typed on auth.php; saved only once the site accepts it. */
+    private String pendingEmail;
+    private String pendingPassword;
+    /** Auto-login was already submitted since the last successful login (prevents retry loops). */
+    private boolean autoLoginTried;
+    /** True while the remote WebView's main frame is the login page (read from the JS bridge thread). */
+    private volatile boolean onAuthPage;
+
     private WebView remoteView;
     private WebView vncView;
     /** Holds the VNC WebView, a touch-blocking overlay and the settings button. */
@@ -81,6 +99,7 @@ public class MainActivity extends Activity {
 
         CookieManager.getInstance().setAcceptCookie(true);
         keepOutOfSystemBars();
+        loginStore = new LoginStore(prefs());
         vncScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, prefs().getFloat(KEY_VNC_SCALE, MIN_SCALE)));
 
         remoteView = createRemoteView();
@@ -209,15 +228,38 @@ public class MainActivity extends Activity {
         configure(wv);
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
         wv.setWebChromeClient(new WebChromeClient());
+        wv.addJavascriptInterface(new LoginBridge(), LOGIN_BRIDGE);
         wv.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri u = request.getUrl();
+                if (request.isForMainFrame() && pendingEmail != null
+                        && REMOTE_HOST.equals(u.getHost()) && SCREEN_PATH.equals(u.getPath())) {
+                    // Login accepted: the site wants the projector page, but this app is the remote.
+                    commitPendingLogin();
+                    view.loadUrl(REMOTE_URL);
+                    return true;
+                }
                 return false; // keep all navigation inside the app
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                Uri u = Uri.parse(url);
+                boolean ours = REMOTE_HOST.equals(u.getHost());
+                onAuthPage = ours && AUTH_PATH.equals(u.getPath());
+                if (ours && (REMOTE_PATH.equals(u.getPath()) || SCREEN_PATH.equals(u.getPath()))) {
+                    commitPendingLogin(); // logged in (or still logged in)
+                    autoLoginTried = false;
+                } else if (!onAuthPage) {
+                    pendingEmail = pendingPassword = null;
+                }
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 injectShortcuts(view, url);
+                injectLogin(view, url);
             }
         });
         wv.setFocusable(true);
@@ -248,6 +290,68 @@ public class MainActivity extends Activity {
         view.evaluateJavascript(
                 "if (!window.__platnoShortcuts) { window.__platnoShortcuts = true;\n"
                         + shortcutsJs + "\n}", null);
+    }
+
+    // ---------------------------------------------------------------- saved login
+
+    /** Called from auth.php's login form (injected script) when the user submits it. */
+    private final class LoginBridge {
+        @JavascriptInterface
+        public void submitted(String email, String password) {
+            if (!onAuthPage || email == null || password == null
+                    || email.trim().isEmpty() || password.isEmpty()) {
+                return;
+            }
+            handler.post(() -> {
+                pendingEmail = email.trim();
+                pendingPassword = password;
+            });
+        }
+    }
+
+    private void commitPendingLogin() {
+        if (pendingEmail != null) {
+            loginStore.save(pendingEmail, pendingPassword);
+            pendingEmail = pendingPassword = null;
+        }
+    }
+
+    /**
+     * On auth.php: reports submitted logins to {@link LoginBridge} and fills in the saved
+     * login. The form is submitted automatically once; if that fails the user sees the
+     * site's error with the fields pre-filled.
+     */
+    private void injectLogin(WebView view, String url) {
+        Uri u = Uri.parse(url);
+        if (!REMOTE_HOST.equals(u.getHost()) || !AUTH_PATH.equals(u.getPath())) {
+            return;
+        }
+        LoginStore.Login saved = loginStore.load();
+        boolean autoSubmit = saved != null && !autoLoginTried;
+        if (autoSubmit) {
+            autoLoginTried = true;
+        }
+        String js = "(function () {\n"
+                + "  var f = document.getElementById('login-form');\n"
+                + "  var em = document.getElementById('login-email');\n"
+                + "  var pw = document.getElementById('login-password');\n"
+                + "  if (!f || !em || !pw || f.__platnoLogin) return;\n"
+                + "  f.__platnoLogin = true;\n"
+                + "  em.setAttribute('autocomplete', 'username');\n"
+                + "  pw.setAttribute('autocomplete', 'current-password');\n"
+                + "  f.addEventListener('submit', function () {\n"
+                + "    " + LOGIN_BRIDGE + ".submitted(em.value, pw.value);\n"
+                + "  }, true);\n"
+                + (saved == null ? "" :
+                  "  em.value = " + JSONObject.quote(saved.email) + ";\n"
+                + "  pw.value = " + JSONObject.quote(saved.password) + ";\n"
+                + (!autoSubmit ? "" :
+                  "  if (!f.classList.contains('hidden')) {\n"
+                + "    if (f.requestSubmit) f.requestSubmit();\n"
+                + "    else f.querySelector('[type=submit]').click();\n"
+                + "  }\n"))
+                + "})();";
+        view.evaluateJavascript(js, null);
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -413,12 +517,18 @@ public class MainActivity extends Activity {
             loadVnc();
         };
 
-        final AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle(R.string.settings)
                 .setView(wrap)
                 .setPositiveButton(R.string.ok, (d, w) -> save.run())
-                .setNegativeButton(R.string.cancel, null)
-                .create();
+                .setNegativeButton(R.string.cancel, null);
+        if (loginStore.has()) {
+            builder.setNeutralButton(R.string.forget_login, (d, w) -> {
+                loginStore.clear();
+                pendingEmail = pendingPassword = null;
+            });
+        }
+        final AlertDialog dialog = builder.create();
         input.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_DONE) {
                 save.run();

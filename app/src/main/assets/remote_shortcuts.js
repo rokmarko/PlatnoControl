@@ -26,14 +26,24 @@
     }
 
     document.addEventListener('keydown', function (e) {
-        if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
         // Med vlečenjem v sporedu ne posegaj (remote.js doda ring-2 na vlečeni element)
         if (document.querySelector('#setlist-items .ring-2')) return;
 
         var t         = e.target;
         var onButton  = !!t.closest('button');
-        var inSearch  = t.id === 'song-search';
         var modalOpen = !$('preview-modal').classList.contains('hidden');
+        var navKey    = e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === 'Escape';
+        // Android: med pisanjem je beseda v "composing" stanju (isComposing); navigacijske
+        // tipke vseeno obdelaj, sicer jih prevzame WebView-jeva prostorska navigacija.
+        if (e.isComposing && !navKey) return;
+
+        var resultsOpen = !$('search-results').classList.contains('hidden');
+        var inSearch  = t.id === 'song-search'
+                     // fokus je ušel iz polja (npr. na body ali na rezultat), rezultati pa so odprti
+                     || (resultsOpen && navKey && !onButton
+                         && (t === document.body || t === document.documentElement || !!t.closest('#search-results')));
+        if (inSearch && t.id !== 'song-search') $('song-search').focus();
 
         if (modalOpen) {
             if (e.key === 'Escape') { e.preventDefault(); clickById('btn-preview-close'); }
@@ -50,11 +60,15 @@
             else if (e.key === 'ArrowUp') { e.preventDefault(); moveSearchActive(-1); }
             else if (e.key === 'Enter') {
                 e.preventDefault();
-                if (e.shiftKey && actionsVisible) clickById('btn-add-setlist');
-                else if (!results.classList.contains('hidden') && active) active.click();
-                else if (actionsVisible) clickById('btn-show-song');
+                // Enter na rezultatu: izberi pesem in jo takoj prikaži; Shift+Enter: dodaj v spored
+                if (!results.classList.contains('hidden') && active) {
+                    active.click();                          // izbere pesem (ali pošlje brevir)
+                    actionsVisible = $('song-actions').style.display === 'flex';
+                }
+                if (actionsVisible) clickById(e.shiftKey ? 'btn-add-setlist' : 'btn-show-song');
+                $('song-search').blur();                     // puščice spet upravljajo projekcijo
             }
-            else if (e.key === 'Escape')  { e.preventDefault(); resetSearch(); t.blur(); }
+            else if (e.key === 'Escape')  { e.preventDefault(); resetSearch(); $('song-search').blur(); }
             return;
         }
 
