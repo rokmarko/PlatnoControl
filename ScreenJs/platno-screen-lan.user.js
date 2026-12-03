@@ -1,11 +1,14 @@
 // ==UserScript==
 // @name         Platno - screen (LAN link + remote poller)
 // @namespace    https://platno.hozana.si/
-// @version      2.0.0
+// @version      2.1.0
 // @description  Receives remote commands directly over the local LAN (via the platno_relay.py daemon on this PC) and pushes a live DOM mirror of the screen to the phone. Keeps its own server poll loop as a fallback (1 s for 15 min, then 4 s); commands already received over the LAN are not executed a second time when the server echoes them. The screen always starts empty.
 // @match        https://platno.hozana.si/screen.php*
 // @run-at       document-start
 // @grant        none
+// @homepageURL  https://github.com/rokmarko/PlatnoControl/tree/main/ScreenJs
+// @updateURL    https://raw.githubusercontent.com/rokmarko/PlatnoControl/main/ScreenJs/platno-screen-lan.user.js
+// @downloadURL  https://raw.githubusercontent.com/rokmarko/PlatnoControl/main/ScreenJs/platno-screen-lan.user.js
 // ==/UserScript==
 
 // Replaces platno-remote.user.js (disable that one: both would poll the server).
