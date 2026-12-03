@@ -6,6 +6,7 @@
 // @match        https://platno.hozana.si/screen.php*
 // @run-at       document-start
 // @grant        none
+// @author       Claude AI (Rok Markovic)
 // @homepageURL  https://github.com/rokmarko/PlatnoControl/tree/main/ScreenJs
 // @updateURL    https://raw.githubusercontent.com/rokmarko/PlatnoControl/main/ScreenJs/platno-screen-lan.user.js
 // @downloadURL  https://raw.githubusercontent.com/rokmarko/PlatnoControl/main/ScreenJs/platno-screen-lan.user.js
