@@ -19,7 +19,7 @@
     window.__platnoRemotePoller = true;
 
     // ---------------- Config ----------------
-    const FAST_MS               = 1000;            // poll interval while "fast"
+    const FAST_MS               = 800;             // poll interval while "fast"
     const SLOW_MS               = 4000;            // poll interval afterwards (also used after errors)
     const FAST_WINDOW_MS        = 15 * 60 * 1000;  // fast period after start
     const FAST_AFTER_COMMAND    = true;            // a received command restarts the fast period (false = strictly once after start)
