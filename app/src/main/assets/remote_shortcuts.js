@@ -25,6 +25,22 @@
         $('song-search').dispatchEvent(new Event('input'));   // stran sama skrije rezultate in gumbe
     }
 
+    // Odstrani fokus z gumba/elementa (ne z iskalnega polja), da presledek ne sproži njegovega klika.
+    function releaseFocus() {
+        var a = document.activeElement;
+        if (a && a !== document.body && a !== document.documentElement && a.id !== 'song-search' && a.blur) a.blur();
+    }
+
+    // Presledek, ki smo ga obdelali ob pritisku: pogoltni tudi spust (gumbi se kliknejo ob keyup).
+    var spaceHandled = false;
+    document.addEventListener('keyup', function (e) {
+        if (e.key === ' ' && spaceHandled) {
+            spaceHandled = false;
+            e.preventDefault();
+            e.stopPropagation();
+        }
+    }, true);
+
     document.addEventListener('keydown', function (e) {
         if (e.ctrlKey || e.metaKey || e.altKey) return;
         // Med vlečenjem v sporedu ne posegaj (remote.js doda ring-2 na vlečeni element)
@@ -80,8 +96,13 @@
             case 'ArrowLeft':  e.preventDefault(); if (!e.repeat) clickById('btn-setlist-prev'); return;
             case 'ArrowRight': e.preventDefault(); if (!e.repeat) clickById('btn-setlist-next'); return;
             case ' ':
-                if (onButton) return;                       // nativen klik na gumbu pusti pri miru
-                e.preventDefault(); if (!e.repeat) clickById('btn-toggle'); return;
+                // Presledek je vedno "prikaži/skrij besedilo". Najprej sprosti fokus, sicer bi
+                // brskalnik (ob spustu tipke) kliknil element, ki ima fokus (npr. pesem v sporedu).
+                e.preventDefault();
+                spaceHandled = true;
+                releaseFocus();
+                if (!e.repeat) clickById('btn-toggle');
+                return;
         }
 
         // Tipkanje kjerkoli: znak gre v iskalno polje
