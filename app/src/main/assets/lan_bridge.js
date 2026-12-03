@@ -1,5 +1,6 @@
 // LAN fast path for remote.php; injected by MainActivity.
-// Watches the page's own "send_remote_command" API calls and hands a copy of each command
+// Watches the page's own "push_remote_command" API calls (remote.js: sendCommand -> apiPost,
+// a POST to api.php with an x-www-form-urlencoded string body) and hands a copy of each command
 // to the app (PlatnoLanOut.send), which forwards it over the LAN to the kiosk.
 // The original request to the server is never changed or blocked: the screen script
 // runs the LAN copy at once and ignores the server's echo of it.
@@ -7,7 +8,7 @@
     'use strict';
     if (!window.PlatnoLanOut) return;
 
-    var ACTION = 'send_remote_command';
+    var ACTION = 'push_remote_command';
 
     function fromPairs(get) {
         var c = get('command');
@@ -20,7 +21,8 @@
         try { u = new URL(url, location.href); } catch (e) { return null; }
         var action = u.searchParams.get('action');
         var found = null;
-        if (body instanceof URLSearchParams || body instanceof FormData) {
+        if ((typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams)
+                || (typeof FormData !== 'undefined' && body instanceof FormData)) {
             if (!action) action = body.get('action');
             found = fromPairs(function (k) { return body.get(k); });
         } else if (typeof body === 'string' && body) {
@@ -38,7 +40,7 @@
                 found = fromPairs(function (k) { return p.get(k); });
             }
         }
-        if (action !== ACTION) return null;
+        if (action !== ACTION && action !== 'send_remote_command') return null;
         return found || fromPairs(function (k) { return u.searchParams.get(k); });
     }
 
