@@ -6,3 +6,6 @@ local.properties
 .idea/
 __pycache__/
 venv/
+keystore.properties
+*.jks
+*.keystore

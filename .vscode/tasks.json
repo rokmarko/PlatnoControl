@@ -50,11 +50,25 @@
 			"problemMatcher": []
 		},
 		{
+			"label": "Android: publish release (GitHub / Obtainium)",
+			"type": "shell",
+			"command": "./publish-release.sh ${input:releaseVersion}",
+			"options": { "cwd": "${workspaceFolder}/Android" },
+			"problemMatcher": []
+		},
+		{
 			"label": "Android: clean",
 			"type": "shell",
 			"command": "./gradlew clean",
 			"options": { "cwd": "${workspaceFolder}/Android" },
 			"problemMatcher": []
+		}
+	],
+	"inputs": [
+		{
+			"id": "releaseVersion",
+			"type": "promptString",
+			"description": "Release version (e.g. 1.2)"
 		}
 	]
 }
