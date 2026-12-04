@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Platno - screen (LAN link + remote poller)
 // @namespace    https://platno.hozana.si/
-// @version      2.1.7
+// @version      2.1.8
 // @description  Receives remote commands directly over the local LAN (via the platno_relay.py daemon on this PC) and pushes a live DOM mirror of the screen to the phone. Keeps its own server poll loop as a fallback (1 s for 15 min, then 4 s); commands already received over the LAN are not executed a second time when the server echoes them. The screen always starts empty.
 // @match        https://platno.hozana.si/screen.php*
 // @run-at       document-start
@@ -39,15 +39,19 @@
     // LAN link (relay daemon on this PC, see Relay/README.md)
     const LAN_ENABLED     = !/[?&]lan=0\b/.test(location.search);   // screen.php?lan=0 turns it off
     const LAN_URL         = 'ws://127.0.0.1:8765/ws';
+    // Probed over plain HTTP before each reconnect. Firefox delays a WebSocket to a host whose
+    // earlier WebSocket connects failed (up to 60 s, network.websocket.delay-failed-reconnects),
+    // so a WebSocket is only opened once the relay answers.
+    const LAN_HEALTH_URL  = LAN_URL.replace(/^ws/, 'http').replace(/\/ws$/, '/health');
     const LAN_TOKEN       = '';                    // not needed: the relay checks the token for phones only
     const REFUSED_WAIT_MS = 5000;                  // relay refused this screen: don't hammer it
     const ECHO_WINDOW_MS  = 30000;                 // a LAN command's server echo is ignored within this time
     const QUEUE_MAX_AGE   = 10000;                 // LAN commands that arrive before the page is ready wait at most this long
     const LAN_PING_MS     = 15000;
     const LAN_DEAD_MS     = 40000;                 // nothing received for this long: reconnect
-    const BACKOFF_MIN_MS  = 500;
-    const BACKOFF_MAX_MS  = 2000;                  // relay restarts are picked up within ~2 s
-    const REPLACED_WAIT_MS = 60000;               // another screen.php took over the relay: retry this much later
+    const BACKOFF_MIN_MS  = 1000;
+    const BACKOFF_MAX_MS  = 3000;                  // relay restarts are picked up within ~2 s
+    const REPLACED_WAIT_MS = 60000;                // another screen.php took over the relay: retry this much later
 
     // DOM mirror
     const MIRROR_SELECTOR = 'body';                // what to mirror (the whole visible screen)
@@ -285,8 +289,15 @@
     }
 
     function lanRetry() {
-        setTimeout(lanConnect, backoff);
+        setTimeout(lanProbe, backoff);
         backoff = backoff >= BACKOFF_MAX_MS ? backoff : Math.min(backoff * 2, BACKOFF_MAX_MS);
+    }
+
+    // Connects once the relay answers over HTTP; otherwise waits and tries again.
+    function lanProbe() {
+        fetch(LAN_HEALTH_URL, { mode: 'no-cors', cache: 'no-store' })
+            .then(function () { lanConnect(); },
+                  function () { lanRetry(); });     // refused: relay not up yet
     }
 
     function lanWatchdog() {
