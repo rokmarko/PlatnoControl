@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Platno - screen (LAN link + remote poller)
 // @namespace    https://platno.hozana.si/
-// @version      2.1.6
+// @version      2.1.7
 // @description  Receives remote commands directly over the local LAN (via the platno_relay.py daemon on this PC) and pushes a live DOM mirror of the screen to the phone. Keeps its own server poll loop as a fallback (1 s for 15 min, then 4 s); commands already received over the LAN are not executed a second time when the server echoes them. The screen always starts empty.
 // @match        https://platno.hozana.si/screen.php*
 // @run-at       document-start
@@ -16,8 +16,6 @@
 // Runs in the page context (@grant none) so it can call the page's own functions
 // (selectSong, nextStanza, ...) and read its top-level const/let (state, BREVIR_MAP, ...).
 // @run-at document-start: needed to clear the saved last song before the page reads it.
-
-// bump
 
 (function () {
     'use strict';
