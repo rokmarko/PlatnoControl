@@ -4,5 +4,21 @@
 			"path": "."
 		}
 	],
-	"settings": {}
+	"settings": {
+		"terminal.integrated.env.linux": {
+			"ANDROID_HOME": "${env:HOME}/Android/android-sdk-linux",
+			"PATH": "${env:HOME}/Android/android-sdk-linux/platform-tools:${env:PATH}"
+		},
+		"files.exclude": {
+			"**/.git": true,
+			"**/.svn": true,
+			"**/venv": true,
+			"**/__pycache__": true,
+			"**/.hg": true,
+			"**/.jj": true,
+			"**/.gradle": true,
+			"**/.DS_Store": true,
+			"**/Thumbs.db": true
+		}
+	}
 }

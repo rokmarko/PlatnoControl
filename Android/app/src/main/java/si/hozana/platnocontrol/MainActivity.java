@@ -33,6 +33,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.SeekBar;
@@ -43,7 +44,15 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.ConnectException;
+import java.net.InetSocketAddress;
+import java.net.NoRouteToHostException;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Shows two WebViews side by side:
@@ -79,7 +88,13 @@ public class MainActivity extends Activity {
     private static final String KEY_LAN_TOKEN = "lan_token";
     private static final String MODE_MIRROR = "mirror";
     private static final String MODE_VNC = "vnc";
-    private static final long VNC_RETRY_MS = 5000;
+    private static final int VNC_PORT = 6080;
+    /** Pause between attempts to reach the kiosk while it is not reachable. */
+    private static final long VNC_RETRY_MS = 2000;
+    /** How long a TCP connect to the kiosk may take before it counts as "no answer". */
+    private static final int PROBE_TIMEOUT_MS = 4000;
+    /** How long the preview page may take to load once the port answers. */
+    private static final long PAGE_TIMEOUT_MS = 15000;
     private static final float MIN_SCALE = 1.0f;
     private static final float MAX_SCALE = 3.0f;
     private static final int SCALE_STEPS = 200; // 0.01 per step
@@ -104,8 +119,29 @@ public class MainActivity extends Activity {
     /** Holds the VNC WebView, a touch-blocking overlay and the settings button. */
     private FrameLayout vncPane;
 
+    /** Covers the preview while it is not (yet) showing: spinner + what is going on. */
+    private LinearLayout statusOverlay;
+    private ProgressBar statusSpinner;
+    private TextView statusText;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable vncRetry = this::loadPreview;
+    /** Background thread for the TCP reachability check (no network on the UI thread). */
+    private final ExecutorService probeExec = Executors.newSingleThreadExecutor();
+    /** Bumped on every (re)start of the preview; late probe results of older starts are dropped. */
+    private int previewGen;
+    /** Failed attempts since the last (re)start of the preview. */
+    private int previewAttempts;
+    /** The preview page was requested from the WebView and has not finished or failed yet. */
+    private boolean pageLoading;
+    /** The preview page loaded; from here on the page itself reports its connection state. */
+    private boolean previewShown;
+    private final Runnable vncRetry = () -> probePreview(previewGen);
+    private final Runnable pageTimeout = () -> {
+        if (pageLoading) {
+            vncView.stopLoading();
+            previewFailed(getString(R.string.preview_page_timeout, PAGE_TIMEOUT_MS / 1000));
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -123,10 +159,10 @@ public class MainActivity extends Activity {
 
         remoteView.loadUrl(REMOTE_URL);
         if (getKioskIp().isEmpty()) {
+            showPreviewStatus(getString(R.string.preview_no_ip), false, false);
             showSettingsDialog();
-        } else {
-            loadPreview();
         }
+        // Otherwise onResume() starts the preview.
     }
 
     // ---------------------------------------------------------------- layout
@@ -405,11 +441,28 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageFinished(WebView view, String url) {
+                if (pageLoading && url != null && !url.startsWith("about:")) {
+                    pageLoading = false;
+                    previewShown = true;
+                    handler.removeCallbacks(pageTimeout);
+                    statusOverlay.setVisibility(View.GONE);
+                }
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) {
-                    // Kiosk not reachable yet: retry periodically.
-                    handler.removeCallbacks(vncRetry);
-                    handler.postDelayed(vncRetry, VNC_RETRY_MS);
+                if (request.isForMainFrame() && pageLoading) {
+                    previewFailed(getString(R.string.preview_page_error, error.getDescription()));
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request,
+                                            android.webkit.WebResourceResponse response) {
+                if (request.isForMainFrame() && pageLoading) {
+                    previewFailed(getString(R.string.preview_page_error,
+                            "HTTP " + response.getStatusCode() + " " + response.getReasonPhrase()));
                 }
             }
         });
@@ -437,6 +490,22 @@ public class MainActivity extends Activity {
         blocker.setFocusable(false);
         blocker.setOnTouchListener((v, e) -> true);
         pane.addView(blocker, matchParent());
+
+        // Status shown instead of the preview until it has loaded (below the settings button).
+        statusOverlay = new LinearLayout(this);
+        statusOverlay.setOrientation(LinearLayout.VERTICAL);
+        statusOverlay.setGravity(Gravity.CENTER);
+        statusOverlay.setBackgroundColor(Color.BLACK);
+        statusOverlay.setPadding(dp(56), dp(12), dp(56), dp(12));
+        statusSpinner = new ProgressBar(this);
+        statusOverlay.addView(statusSpinner, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        statusText = new TextView(this);
+        statusText.setGravity(Gravity.CENTER);
+        statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        statusText.setPadding(0, dp(10), 0, 0);
+        statusOverlay.addView(statusText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        pane.addView(statusOverlay, matchParent());
 
         ImageButton settings = new ImageButton(this);
         settings.setImageResource(R.drawable.ic_settings);
@@ -476,14 +545,94 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** (Re)starts the preview: shows a status, checks the kiosk is reachable, then loads the page. */
     private void loadPreview() {
-        handler.removeCallbacks(vncRetry);
+        stopPreviewChecks();
+        previewAttempts = 0;
+        previewShown = false;
         applyVncScale();
-        String ip = getKioskIp();
-        if (ip.isEmpty()) {
-            vncView.loadUrl("about:blank");
+        vncView.loadUrl("about:blank");
+        if (getKioskIp().isEmpty()) {
+            showPreviewStatus(getString(R.string.preview_no_ip), false, false);
             return;
         }
+        showPreviewStatus(getString(R.string.preview_connecting, previewAddress()), true, false);
+        probePreview(previewGen);
+    }
+
+    /** Cancels pending retries/timeouts and makes in-flight probe results stale. */
+    private void stopPreviewChecks() {
+        handler.removeCallbacks(vncRetry);
+        handler.removeCallbacks(pageTimeout);
+        previewGen++;
+        if (pageLoading) {
+            pageLoading = false;
+            vncView.stopLoading();
+        }
+    }
+
+    private int previewPort() {
+        return isMirrorMode() ? RELAY_PORT : VNC_PORT;
+    }
+
+    private String previewAddress() {
+        return getKioskIp() + ":" + previewPort();
+    }
+
+    /**
+     * Opens a TCP connection to the kiosk's preview port in the background. Cheaper than
+     * reloading the WebView every few seconds, and the exception says why it failed.
+     */
+    private void probePreview(final int gen) {
+        final String ip = getKioskIp();
+        final int port = previewPort();
+        if (ip.isEmpty()) {
+            return;
+        }
+        probeExec.execute(() -> {
+            String problem = null;
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress(ip, port), PROBE_TIMEOUT_MS);
+            } catch (SocketTimeoutException e) {
+                problem = getString(R.string.preview_err_timeout, PROBE_TIMEOUT_MS / 1000);
+            } catch (UnknownHostException e) {
+                problem = getString(R.string.preview_err_unknown_host);
+            } catch (NoRouteToHostException e) {
+                problem = getString(R.string.preview_err_no_route);
+            } catch (ConnectException e) {
+                String m = String.valueOf(e.getMessage());
+                if (m.contains("ECONNREFUSED")) {
+                    problem = getString(isMirrorMode()
+                            ? R.string.preview_err_refused_relay : R.string.preview_err_refused_vnc, port);
+                } else if (m.contains("ENETUNREACH") || m.contains("EHOSTUNREACH")) {
+                    problem = getString(R.string.preview_err_no_route);
+                } else if (m.contains("ETIMEDOUT")) {
+                    problem = getString(R.string.preview_err_timeout, PROBE_TIMEOUT_MS / 1000);
+                } else {
+                    problem = m;
+                }
+            } catch (Exception e) {
+                problem = String.valueOf(e.getMessage());
+            }
+            final String result = problem;
+            handler.post(() -> {
+                if (gen != previewGen || isFinishing()) {
+                    return; // settings changed or paused meanwhile
+                }
+                if (result == null) {
+                    showPreviewPage();
+                } else {
+                    previewFailed(result);
+                }
+            });
+        });
+    }
+
+    /** The port answers: load the preview page, guarded by a timeout. */
+    private void showPreviewPage() {
+        String ip = getKioskIp();
+        showPreviewStatus(getString(R.string.preview_loading, previewAddress()), true, false);
+        String url;
         if (isMirrorMode()) {
             Uri.Builder b = new Uri.Builder()
                     .scheme("http")
@@ -493,22 +642,44 @@ public class MainActivity extends Activity {
             if (!token.isEmpty()) {
                 b.appendQueryParameter("token", token);
             }
-            vncView.loadUrl(b.build().toString());
-            return;
+            url = b.build().toString();
+        } else {
+            url = new Uri.Builder()
+                    .scheme("http")
+                    .encodedAuthority(ip + ":" + VNC_PORT)
+                    .path("vnc.html")
+                    .appendQueryParameter("host", ip)
+                    .appendQueryParameter("port", String.valueOf(VNC_PORT))
+                    .appendQueryParameter("autoconnect", "true")
+                    .appendQueryParameter("reconnect", "true")
+                    .appendQueryParameter("view_only", "true")
+                    .appendQueryParameter("resize", "scale")
+                    .build()
+                    .toString();
         }
-        String url = new Uri.Builder()
-                .scheme("http")
-                .encodedAuthority(ip + ":6080")
-                .path("vnc.html")
-                .appendQueryParameter("host", ip)
-                .appendQueryParameter("port", "6080")
-                .appendQueryParameter("autoconnect", "true")
-                .appendQueryParameter("reconnect", "true")
-                .appendQueryParameter("view_only", "true")
-                .appendQueryParameter("resize", "scale")
-                .build()
-                .toString();
+        pageLoading = true;
+        handler.removeCallbacks(pageTimeout);
+        handler.postDelayed(pageTimeout, PAGE_TIMEOUT_MS);
         vncView.loadUrl(url);
+    }
+
+    /** Shows why the preview is not there and checks again after {@link #VNC_RETRY_MS}. */
+    private void previewFailed(String reason) {
+        pageLoading = false;
+        handler.removeCallbacks(pageTimeout);
+        handler.removeCallbacks(vncRetry);
+        vncView.loadUrl("about:blank");
+        previewAttempts++;
+        showPreviewStatus(getString(R.string.preview_unreachable, previewAddress(), reason,
+                VNC_RETRY_MS / 1000, previewAttempts), true, true);
+        handler.postDelayed(vncRetry, VNC_RETRY_MS);
+    }
+
+    private void showPreviewStatus(String text, boolean spinner, boolean problem) {
+        statusText.setText(text);
+        statusText.setTextColor(problem ? 0xFFF59E0B : 0xFF9CA3AF);
+        statusSpinner.setVisibility(spinner ? View.VISIBLE : View.GONE);
+        statusOverlay.setVisibility(View.VISIBLE);
     }
 
     // ---------------------------------------------------------------- settings
@@ -668,12 +839,18 @@ public class MainActivity extends Activity {
         remoteView.onResume();
         vncView.onResume();
         remoteView.requestFocus();
+        if (!previewShown && !getKioskIp().isEmpty()) {
+            loadPreview(); // resume checking for the kiosk
+        }
     }
 
     @Override
     protected void onPause() {
         remoteView.onPause();
         vncView.onPause();
+        if (!previewShown) {
+            stopPreviewChecks(); // don't poll the kiosk in the background
+        }
         CookieManager.getInstance().flush();
         super.onPause();
     }
@@ -681,6 +858,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        probeExec.shutdownNow();
         detach(remoteView);
         detach(vncPane);
         remoteView.destroy();

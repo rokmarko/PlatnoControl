@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Platno - screen (LAN link + remote poller)
 // @namespace    https://platno.hozana.si/
-// @version      2.1.4
+// @version      2.1.5
 // @description  Receives remote commands directly over the local LAN (via the platno_relay.py daemon on this PC) and pushes a live DOM mirror of the screen to the phone. Keeps its own server poll loop as a fallback (1 s for 15 min, then 4 s); commands already received over the LAN are not executed a second time when the server echoes them. The screen always starts empty.
 // @match        https://platno.hozana.si/screen.php*
 // @run-at       document-start
@@ -45,8 +45,8 @@
     const QUEUE_MAX_AGE   = 10000;                 // LAN commands that arrive before the page is ready wait at most this long
     const LAN_PING_MS     = 15000;
     const LAN_DEAD_MS     = 40000;                 // nothing received for this long: reconnect
-    const BACKOFF_MIN_MS  = 1000;
-    const BACKOFF_MAX_MS  = 15000;
+    const BACKOFF_MIN_MS  = 500;
+    const BACKOFF_MAX_MS  = 2000;                  // relay restarts are picked up within ~2 s
     const REPLACED_WAIT_MS = 60000;               // another screen.php took over the relay: retry this much later
 
     // DOM mirror

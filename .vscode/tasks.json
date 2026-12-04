@@ -1,0 +1,60 @@
+{
+	"version": "2.0.0",
+	"options": {
+		"env": {
+			"ANDROID_HOME": "${env:HOME}/Android/android-sdk-linux",
+			"PATH": "${env:HOME}/Android/android-sdk-linux/platform-tools:${env:PATH}"
+		}
+	},
+	"tasks": [
+		{
+			"label": "ADB: start server",
+			"type": "shell",
+			"command": "adb start-server && adb devices -l",
+			"problemMatcher": []
+		},
+		{
+			"label": "ADB: restart server",
+			"type": "shell",
+			"command": "adb kill-server; adb start-server && adb devices -l",
+			"problemMatcher": []
+		},
+		{
+			"label": "Android: build debug",
+			"type": "shell",
+			"command": "./gradlew assembleDebug",
+			"options": { "cwd": "${workspaceFolder}/Android" },
+			"group": { "kind": "build", "isDefault": true },
+			"problemMatcher": []
+		},
+		{
+			"label": "Android: install & run",
+			"type": "shell",
+			"command": "./gradlew installDebug && adb shell am start -n si.hozana.platnocontrol/.MainActivity",
+			"options": { "cwd": "${workspaceFolder}/Android" },
+			"dependsOn": ["ADB: start server"],
+			"problemMatcher": []
+		},
+		{
+			"label": "Android: prepare debug",
+			"dependsOrder": "sequence",
+			"dependsOn": ["ADB: start server", "Android: build debug"],
+			"problemMatcher": []
+		},
+		{
+			"label": "ADB: logcat (app)",
+			"type": "shell",
+			"command": "adb logcat --pid=$(adb shell pidof -s si.hozana.platnocontrol)",
+			"isBackground": true,
+			"presentation": { "panel": "dedicated" },
+			"problemMatcher": []
+		},
+		{
+			"label": "Android: clean",
+			"type": "shell",
+			"command": "./gradlew clean",
+			"options": { "cwd": "${workspaceFolder}/Android" },
+			"problemMatcher": []
+		}
+	]
+}

@@ -37,7 +37,8 @@
     var dot = document.getElementById('dot');
     var msgEl = document.getElementById('msg');
 
-    var ws = null, ready = false, screenUp = false, backoff = 1000;
+    var BACKOFF_MIN_MS = 500, BACKOFF_MAX_MS = 2000;   // relay restarts are picked up within ~2 s
+    var ws = null, ready = false, screenUp = false, backoff = BACKOFF_MIN_MS;
     var lastRx = 0, size = { w: 1920, h: 1080 };
     var css = null, dom = null, scroll = null, pageUrl = 'about:blank';
 
@@ -174,7 +175,7 @@
         ready = false;
         try { ws = new WebSocket(WS_URL); } catch (e) { return retry(); }
         ws.onopen = function () {
-            backoff = 1000;
+            backoff = BACKOFF_MIN_MS;
             lastRx = Date.now();
             ws.send(JSON.stringify({ type: 'hello', role: 'phone', token: TOKEN }));
             ready = true;
@@ -191,7 +192,7 @@
 
     function retry() {
         setTimeout(connect, backoff);
-        backoff = Math.min(backoff * 2, 15000);
+        backoff = Math.min(backoff * 2, BACKOFF_MAX_MS);
     }
 
     setInterval(function () {

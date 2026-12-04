@@ -12,4 +12,15 @@
     <string name="preview_mode_vnc">VNC</string>
     <string name="lan_token_title">LAN token (optional)</string>
     <string name="lan_token_hint">same as the relay\'s --token</string>
+    <string name="preview_no_ip">No kiosk set.\nTap ⚙ to enter the kiosk\'s IP address.</string>
+    <string name="preview_connecting">Connecting to the kiosk at %1$s…</string>
+    <string name="preview_loading">Kiosk found at %1$s, loading preview…</string>
+    <string name="preview_unreachable">Can\'t reach the kiosk at %1$s.\n%2$s\n\nChecking again every %3$d s (attempt %4$d)…</string>
+    <string name="preview_err_timeout">No answer in %1$d s: timed out. Is the kiosk PC on and on the same network as this phone?</string>
+    <string name="preview_err_no_route">No route to it. Is Wi-Fi on and connected to the right network?</string>
+    <string name="preview_err_unknown_host">Unknown host name. Check the address in settings.</string>
+    <string name="preview_err_refused_relay">The PC answers, but nothing listens on port %1$d. Is platno-relay running?</string>
+    <string name="preview_err_refused_vnc">The PC answers, but nothing listens on port %1$d. Is noVNC running?</string>
+    <string name="preview_page_timeout">The page did not load within %1$d s.</string>
+    <string name="preview_page_error">Loading the page failed: %1$s</string>
 </resources>
