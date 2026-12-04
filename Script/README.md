@@ -34,6 +34,9 @@ The constants at the top of the script, for example `LAN_URL`, `LAN_TOKEN` and t
 Edits made in Tampermonkey are overwritten by the next update, so change them here in the repo
 and raise `@version`. `screen.php?lan=0` turns the LAN part off for debugging.
 
+user_pref("network.websocket.delay-failed-reconnects", false);
+
+
 # Projector kiosk (`hdmi-monitor.sh`)
 
 Runs on the kiosk PC in its X11 session (not Wayland). Every 5 s it looks for a second display,
