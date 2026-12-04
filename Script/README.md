@@ -14,7 +14,7 @@ running in Firefox on the kiosk PC. It:
 1. In Firefox, install [Tampermonkey](https://www.tampermonkey.net/).
 2. Open this link and click **Install**:
 
-   https://raw.githubusercontent.com/rokmarko/PlatnoControl/main/Script/platno-screen-lan.user.js
+   https://github.com/rokmarko/PlatnoControl/raw/refs/heads/main/Script/platno-screen-lan.user.js
 
 3. Disable or remove the old **Platno - always-on remote poller** script if it is installed.
 4. Set up the relay on the kiosk once: see [`Relay/README.md`](../Relay/README.md).
