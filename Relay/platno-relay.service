@@ -1,14 +1,16 @@
 # systemd USER unit for the Platno LAN relay (runs as the kiosk user).
-# Install:   see README.md in this folder.
+# Template: install.sh fills in this folder and the token and installs it to
+# ~/.config/systemd/user/. Edit this file, then run install.sh again.
 [Unit]
 Description=Platno LAN relay (phone <-> screen.php)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 %h/platno-relay/platno_relay.py
+WorkingDirectory=@RELAY_DIR@
+ExecStart=/usr/bin/python3 "@RELAY_DIR@/platno_relay.py"
 # Optional shared secret for phones; set the same value as "LAN token" in the app.
-Environment=PLATNO_RELAY_TOKEN=
+Environment=PLATNO_RELAY_TOKEN=@TOKEN@
 Environment=PLATNO_RELAY_PORT=8765
 Restart=always
 RestartSec=2

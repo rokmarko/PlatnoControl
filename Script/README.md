@@ -4,7 +4,7 @@
 running in Firefox on the kiosk PC. It:
 
 - runs remote commands sent by the Platno Control app directly over the local network (through
-  the relay in [`relay/`](relay/)), so the screen reacts at once and works without internet;
+  the relay in [`Relay/`](../Relay/)), so the screen reacts at once and works without internet;
 - sends a live copy of the screen to the app's preview (no VNC needed);
 - keeps polling the server as a fallback, and skips commands it already got over the LAN;
 - always starts with an empty screen (the last song is not restored after a reload).
@@ -14,10 +14,10 @@ running in Firefox on the kiosk PC. It:
 1. In Firefox, install [Tampermonkey](https://www.tampermonkey.net/).
 2. Open this link and click **Install**:
 
-   https://raw.githubusercontent.com/rokmarko/PlatnoControl/main/ScreenJs/platno-screen-lan.user.js
+   https://raw.githubusercontent.com/rokmarko/PlatnoControl/main/Script/platno-screen-lan.user.js
 
 3. Disable or remove the old **Platno - always-on remote poller** script if it is installed.
-4. Set up the relay on the kiosk once: see [`relay/README.md`](relay/README.md).
+4. Set up the relay on the kiosk once: see [`Relay/README.md`](../Relay/README.md).
 
 ## Updates
 
@@ -33,3 +33,18 @@ Update*, *Check interval*).
 The constants at the top of the script, for example `LAN_URL`, `LAN_TOKEN` and the poll intervals.
 Edits made in Tampermonkey are overwritten by the next update, so change them here in the repo
 and raise `@version`. `screen.php?lan=0` turns the LAN part off for debugging.
+
+# Projector kiosk (`hdmi-monitor.sh`)
+
+Runs on the kiosk PC in its X11 session (not Wayland). Every 5 s it looks for a second display,
+the projector. When one is there, it opens `screen.php` in Firefox full screen on the projector,
+and serves a view-only copy of just that display over VNC (port 5901) and noVNC. When the
+projector is unplugged or changes resolution or position, it stops everything and starts again
+as needed. A projector that is plugged in but switched off in the display settings is turned on
+to the right of the main screen.
+
+The main screen is the *primary* output in `xrandr`, or else the first connected one; the
+projector is the next connected output.
+
+Needs: `sudo apt install wmctrl x11vnc novnc`. Firefox uses its own profile in
+`~/firefox-kiosk-profile`, so install Tampermonkey and the userscript in that profile.

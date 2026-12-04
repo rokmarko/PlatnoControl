@@ -25,21 +25,23 @@ network and show a live copy of the screen, without VNC and without waiting for 
 
 ## One-time kiosk setup
 
-1. Copy the relay and enable it as a user service:
+1. Install the relay as a user service, as the kiosk user (not with sudo). It runs straight from
+   this folder, so keep the folder where it is; after a `git pull`, run the script again (or
+   `systemctl --user restart platno-relay`).
 
    ```sh
-   mkdir -p ~/platno-relay ~/.config/systemd/user
-   cp platno_relay.py mirror.html ~/platno-relay/
-   cp platno-relay.service ~/.config/systemd/user/
-   systemctl --user daemon-reload
-   systemctl --user enable --now platno-relay
-   sudo loginctl enable-linger "$USER"      # start at boot, even before login
-   curl http://127.0.0.1:8765/health        # -> ok screen=0 phones=0
+   ./install.sh                  # install or update, keeps the current token
+   ./install.sh --token SECRET   # optional: phone token, same as "LAN token" in the app
+   ./install.sh --uninstall      # remove
    ```
+
+   It writes `~/.config/systemd/user/platno-relay.service` from the template in this folder,
+   enables and starts it, turns on linger (start at boot, before login) and checks
+   `http://127.0.0.1:8765/health` (`ok screen=0 phones=0`). If you move the folder, run it again.
 
 2. Firewall (if enabled): allow TCP 8765 from the LAN, e.g. `sudo ufw allow from 192.168.0.0/16 to any port 8765 proto tcp`.
 
-3. Tampermonkey: install `ScreenJs/platno-screen-lan.user.js` and **remove/disable** the old
+3. Tampermonkey: install `Script/platno-screen-lan.user.js` and **remove/disable** the old
    `platno-remote.user.js` (both would poll the server). Reload `screen.php`;
    `curl http://127.0.0.1:8765/health` should now show `screen=1`.
    If it stays `screen=0`, open the browser console on screen.php: a Content-Security-Policy
@@ -50,8 +52,7 @@ network and show a live copy of the screen, without VNC and without waiting for 
    means phone, relay and screen are all connected (orange = relay ok, screen.php not connected;
    red = relay unreachable).
 
-Optional token: set `PLATNO_RELAY_TOKEN=...` in the unit and "LAN token" in the app to the same
-value. Only phones need it; the userscript needs no change (the screen is accepted only from the kiosk
+Optional token: `./install.sh --token ...` and "LAN token" in the app, set to the same value. Only phones need it; the userscript needs no change (the screen is accepted only from the kiosk
 itself with platno's Origin).
 
 Nothing needs a human after this: systemd restarts the relay, the userscript and the mirror reconnect
