@@ -3,7 +3,7 @@
 
 KEEPASS_DB="${KEEPASS_DB:-$HOME/Nextcloud/Shared/Secret/Passwords.kdbx}"
 KEEPASS_ENTRY="${KEEPASS_ENTRY:-PlatnoControl Android signing key}"
-KEEPASS_ATTACHMENT="release.keystore"
+KEEPASS_ATTACHMENT="debug.keystore"
 
 kp_args=(-q)
 [[ -n "${KEEPASS_KEYFILE:-}" ]] && kp_args+=(-k "$KEEPASS_KEYFILE")
