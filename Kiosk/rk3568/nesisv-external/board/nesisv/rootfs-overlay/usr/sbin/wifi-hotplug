@@ -1,0 +1,56 @@
+#!/bin/sh
+#
+# wifi-hotplug add|remove IFACE
+#
+# Run by udev (etc/udev/rules.d/80-wifi.rules) when a wireless interface
+# appears or disappears. "add" starts wpa_supplicant + udhcpc on it, "remove"
+# stops them. Can also be run by hand, e.g. "wifi-hotplug add wlan0" to restart.
+#
+# eudev waits for RUN programs and reads their stdout/stderr until EOF, so the
+# work is detached into its own session with all fds closed and this script
+# returns at once.
+
+ACTION=$1
+IFACE=$2
+#CONF=/etc/wpa_supplicant.conf          # -> /rw/wpa_supplicant.conf
+CONF_RW=/rw/wpa_supplicant.conf
+CONF_DEFAULT=/etc/wpa_supplicant.conf.default
+PIDDIR=/var/run
+
+log() { logger -t wifi "$IFACE: $*"; }
+
+stop_iface() {
+	for p in "$PIDDIR/udhcpc.$IFACE.pid" "$PIDDIR/wpa_supplicant.$IFACE.pid"; do
+		[ -f "$p" ] || continue
+		kill "$(cat "$p")" 2>/dev/null
+		rm -f "$p"
+	done
+}
+
+start_iface() {
+	stop_iface
+	if [ ! -e "$CONF_RW" ]; then
+		if cp "$CONF_DEFAULT" "$CONF_RW" 2>/dev/null; then
+			log "created $CONF_RW from $CONF_DEFAULT"
+		else
+			log "$CONF_RW missing and cannot be created (is /rw mounted?)"
+			return 1
+		fi
+	fi
+
+	ip link set "$IFACE" up
+	wpa_supplicant -B -s -i "$IFACE" -D nl80211 -c "$CONF_RW" -P "$PIDDIR/wpa_supplicant.$IFACE.pid" || { log "wpa_supplicant failed"; return 1; }
+	# -b: go to background at once if there is no lease yet, keep trying.
+	udhcpc -b -R -S -i "$IFACE" -t 5 -T 2 -x hostname:"$(hostname)" -p "$PIDDIR/udhcpc.$IFACE.pid"
+	log "started"
+}
+
+[ -n "$IFACE" ] || { echo "usage: $0 add|remove IFACE" >&2; exit 1; }
+
+case "$ACTION" in
+	add)    setsid "$0" _start "$IFACE" </dev/null >/dev/null 2>&1 & ;;
+	remove) stop_iface; log "stopped" ;;
+	_start) start_iface ;;
+	*) echo "usage: $0 add|remove IFACE" >&2; exit 1 ;;
+esac
+exit 0

@@ -1,0 +1,159 @@
+#!/bin/bash -e
+
+#####################################################################
+# INITIAL CONFIG
+#####################################################################
+
+OURPWD=$PWD
+FAST=""
+BASE=$OURPWD/root.rk
+
+for i in $(seq $#); do
+	ARG=${!i}
+	if [ "X$ARG" = "Xfast" ]; then
+		FAST=fast
+	fi
+
+	if [ "X$ARG" == "Xupload" ]; then
+		UPLOAD=1
+		read -s -p "Upload password: " UPLOAD_PASS
+	fi
+
+	if [ "X$ARG" == "Xquick" ]; then
+		QUICK=1
+		FAST=fast
+	fi
+done
+
+. ./common.sh
+
+#####################################################################
+# cleanup & prepare
+#####################################################################
+cd $OURPWD
+if [[ "X$FAST" = "X" ]]; then
+	echo "Check system"
+#	./checker
+else
+	echo "SKIP prepare"
+fi
+
+#####################################################################
+# build firmware
+#####################################################################
+mkdir -p $BASE/nesis/firmware/
+#build_firmware
+
+#####################################################################
+# fill nesis-data
+#####################################################################
+#mkdir -p $BASE/etc
+#mkdir -p $BASE/nesis/log/
+#mkdir -p $BASE/nesis/vendor/
+#mkdir -p $BASE/nesis/routes/
+rm -rvf $BASE/nesis/waypoint $BASE/nesis/airspace
+#mkdir -p $BASE/nesis/waypoint/
+#mkdir -p $BASE/nesis/airspace/
+#mkdir -p $BASE/nesis/orthophoto/
+# ln -fs ../data/airspace $BASE/nesis/airspace
+# ln -fs ../data/waypoint $BASE/nesis/waypoint
+
+#####################################################################
+# build Fana and generate airspaces, wpt,...
+#####################################################################
+#build_fana
+#rm -f $BASE/nesis/airspace/All.asp
+#rm -f $BASE/nesis/waypoint/Airfields.wpt
+#rm -f $BASE/nesis/waypoint/NavAids.wpt
+#rm -f $BASE/nesis/waypoint/VFR.wpt
+
+#####################################################################
+# Build nesis
+#####################################################################
+#cd $OURPWD/../Public/Nesis
+# change permisions
+find  $OURPWD/../Public/Nesis -executable | grep "\.png" | xargs -r chmod -x
+
+source host.rk/environment-setup
+export EMBEDDED=rk3568
+
+echo "${PURPLE}Configure NESIS${BLACK}"
+mkdir -p $OURPWD/build.rk/nesis
+cd $OURPWD/build.rk/nesis
+qmake -v || exit 2
+qmake -r $OURPWD/../Public/Nesis/Nesis.pro CONFIG+=release
+
+echo "${PURPLE}Build NESIS${BLACK}"
+# make -j $(nproc)
+make -j $(echo "$(nproc) - 1" | bc) | sed -e "
+ s/^\S*\/\(\S*\)\s.*-o \(.*\)\.o \(.*\)/Compiling ${GREEN}\3${BLACK} (\1)/;
+ s/.*moc .* -o \(.*\)/Generating MOC ${YELLOW}\1${BLACK}/;" || exit 3
+
+make INSTALL_ROOT=$BASE install
+
+###############################################################################
+# Patch filesystem
+###############################################################################
+cd $OURPWD
+cp -av $OURPWD/patch/nesis.common/* $BASE
+cp -av $OURPWD/patch/nesis.rk/* $BASE
+#cp -a $OURPWD/host.a20/arm-buildroot-linux-gnueabihf/lib/libasan.so* $BASE/lib
+
+#cmake -B build.rk/sven ../Public/Sven -DCMAKE_INSTALL_PREFIX=./root.rk/usr -DSVEN_EMBEDDED=ON
+#\cmake --build build.rk/sven -j22 && \cmake --install build/sven
+
+\cmake -B build.rk/ksync -S ../Public/Ksync -DCMAKE_INSTALL_PREFIX=root.rk -DKSYNC_CPU=RK3568
+\cmake --build build.rk/ksync -j$(nproc) && \cmake --install build.rk/ksync
+
+
+###############################################################################
+# Build nesis kus file
+###############################################################################
+DEFINES_FILE=../Public/Nesis/src/ApplicationDefines.h
+
+# Extract major/minor from:
+VERSION=$(sed -nE \
+	's/^#define[[:space:]]+SOFTWARE_VERSION[[:space:]]+SET_VERSION\(([0-9]+),([0-9]+)\).*$/\1.\2/p' \
+	"$DEFINES_FILE")
+
+if [ -z "$VERSION" ]; then
+	echo "Failed to parse SOFTWARE_VERSION from $DEFINES_FILE"
+	return 1
+fi
+
+version "Nesis" "${VERSION}" "${MODE}"
+
+# make the version string acessible to Application
+echo $VERSION_NAME > ${BASE}/etc/kus_version
+
+# boot.bin stays: it is only replaced when BuildSys.rk has left a new image.itb.
+mkdir -p HW_RK_/IMAGE_
+#find HW_RK_ -type f ! -path HW_RK_/IMAGE_/boot.bin -delete
+
+# The kernel lives on the raw partitions p1/p2, not in the root.
+if [ -f ${BASE}/boot/image.itb ]; then
+	mv -v ${BASE}/boot/image.itb HW_RK_/IMAGE_/boot.bin
+elif [ ! -f HW_RK_/IMAGE_/boot.bin ]; then
+	echo "No kernel: neither ${BASE}/boot/image.itb nor HW_RK_/IMAGE_/boot.bin. Run BuildSys.rk."
+	exit 1
+fi
+
+# /boot goes first and stays uncompressed, and no-fragments keeps each file in
+# one piece.
+mksquashfs ${BASE} HW_RK_/IMAGE_/root.squashfs -all-root -comp lzo -noId -noappend -ef exclude.root \
+	-sort sort.root -action 'uncompressed@subpathname(boot/*)' -action 'no-fragments@subpathname(boot/*)'
+#mksquashfs ${BASE} HW_RK_/IMAGE_/root.squashfs -all-root -no-compression -noappend -ef exclude.root
+#mksquashfs ${BASE} HW_RK_/IMAGE_/root.squashfs -all-root -comp lzo -noId -noF -noX -noappend -ef exclude.root
+
+echo "Version: ${VERSION_NAME}"
+Bunub -v $VERSION -5 $(find HW_RK_ -type f) -o ${VERSION_NAME}.kus
+echo "${CYAN}Succesfully build $VERSION_NAME.kus.${BLACK}"
+
+if [ $UPLOAD_PASS ]; then
+	upload $UPLOAD_PASS Archive/$PROJECT HW_RK_/IMAGE_/root.squashfs
+	upload $UPLOAD_PASS Archive/$PROJECT ${VERSION_NAME}.kus
+fi
+
+if [ "$MODE" = "release" ]; then
+	install -vDt "${KUS_PREFIX}/Sw" "${VERSION_NAME}.kus"
+fi

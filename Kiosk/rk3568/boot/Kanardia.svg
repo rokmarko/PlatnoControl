@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   xmlns:dc="http://purl.org/dc/elements/1.1/"
+   xmlns:cc="http://creativecommons.org/ns#"
+   xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+   xmlns:svg="http://www.w3.org/2000/svg"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   width="335"
+   height="163"
+   id="svg2"
+   sodipodi:version="0.32"
+   inkscape:version="0.92.2 (5c3e80d, 2017-08-06)"
+   version="1.0"
+   sodipodi:docname="Kanardia.svg"
+   inkscape:output_extension="org.inkscape.output.svg.inkscape"
+   inkscape:export-filename="/home/rok/Head/Builder/olimex/boot/Kanardia.png"
+   inkscape:export-xdpi="96"
+   inkscape:export-ydpi="96">
+  <defs
+     id="defs4">
+    <linearGradient
+       id="linearGradient4197">
+      <stop
+         style="stop-color:#ffffff;stop-opacity:0;"
+         offset="0"
+         id="stop4199" />
+      <stop
+         id="stop4209"
+         offset="0.03803067"
+         style="stop-color:#ffffff;stop-opacity:1;" />
+      <stop
+         style="stop-color:#ffffff;stop-opacity:1;"
+         offset="0.81739473"
+         id="stop4211" />
+      <stop
+         style="stop-color:#ffffff;stop-opacity:0;"
+         offset="1"
+         id="stop4201" />
+    </linearGradient>
+    <inkscape:perspective
+       sodipodi:type="inkscape:persp3d"
+       inkscape:vp_x="0 : 526.18109 : 1"
+       inkscape:vp_y="0 : 1000 : 0"
+       inkscape:vp_z="744.09448 : 526.18109 : 1"
+       inkscape:persp3d-origin="372.04724 : 350.78739 : 1"
+       id="perspective10" />
+    <inkscape:perspective
+       id="perspective3399"
+       inkscape:persp3d-origin="372.04724 : 350.78739 : 1"
+       inkscape:vp_z="744.09448 : 526.18109 : 1"
+       inkscape:vp_y="0 : 1000 : 0"
+       inkscape:vp_x="0 : 526.18109 : 1"
+       sodipodi:type="inkscape:persp3d" />
+    <filter
+       inkscape:collect="always"
+       style="color-interpolation-filters:sRGB"
+       id="filter883"
+       x="-0.06717948"
+       width="1.134359"
+       y="-0.054206901"
+       height="1.1084138">
+      <feGaussianBlur
+         inkscape:collect="always"
+         stdDeviation="2.1878467"
+         id="feGaussianBlur885" />
+    </filter>
+    <filter
+       inkscape:collect="always"
+       style="color-interpolation-filters:sRGB"
+       id="filter930"
+       x="-0.061556198"
+       width="1.1231124"
+       y="-0.058520546"
+       height="1.1170411">
+      <feGaussianBlur
+         inkscape:collect="always"
+         stdDeviation="2.9727991"
+         id="feGaussianBlur932" />
+    </filter>
+  </defs>
+  <sodipodi:namedview
+     id="base"
+     pagecolor="#ffffff"
+     bordercolor="#666666"
+     borderopacity="1.0"
+     gridtolerance="10000"
+     guidetolerance="10"
+     objecttolerance="10"
+     inkscape:pageopacity="0.0"
+     inkscape:pageshadow="2"
+     inkscape:zoom="1.979899"
+     inkscape:cx="86.697635"
+     inkscape:cy="137.44841"
+     inkscape:document-units="px"
+     inkscape:current-layer="layer1"
+     showgrid="false"
+     inkscape:window-width="1920"
+     inkscape:window-height="1135"
+     inkscape:window-x="1920"
+     inkscape:window-y="0"
+     inkscape:showpageshadow="false"
+     inkscape:window-maximized="1"
+     fit-margin-top="3"
+     fit-margin-left="3"
+     fit-margin-right="3"
+     fit-margin-bottom="3"
+     inkscape:pagecheckerboard="true" />
+  <metadata
+     id="metadata7">
+    <rdf:RDF>
+      <cc:Work
+         rdf:about="">
+        <dc:format>image/svg+xml</dc:format>
+        <dc:type
+           rdf:resource="http://purl.org/dc/dcmitype/StillImage" />
+        <dc:title></dc:title>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+  <g
+     inkscape:label="Layer 1"
+     inkscape:groupmode="layer"
+     id="layer1"
+     transform="translate(3.9943823,90.192885)">
+    <rect
+       style="opacity:1;fill:#000000;fill-opacity:0.95348834;stroke:none;stroke-width:1.88976383;stroke-linecap:butt;stroke-linejoin:bevel;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1"
+       id="rect823"
+       width="352.54324"
+       height="184.35284"
+       x="-9.045145"
+       y="-96.39344"
+       ry="6.464993" />
+    <path
+       style="fill:#999999;fill-opacity:1;fill-rule:evenodd;stroke:none;stroke-width:2.21945739;filter:url(#filter883)"
+       d="m -107.40259,-148.51098 68.808611,-52.44152 -48.09922,-44.42497 h -30.062021 l 26.721801,45.09302 -25.719711,42.42084 z"
+       id="path3405-3"
+       inkscape:connector-curvature="0" />
+    <path
+       style="fill:#808080;fill-opacity:1;fill-rule:evenodd;stroke:none;stroke-width:2.21945739;filter:url(#filter930)"
+       d="m -92.533929,-94.622417 -61.460101,-52.107503 29.72799,-50.43738 -12.35883,-12.69285 -71.81482,64.1323 100.87475,57.785873 z"
+       id="path3407-3"
+       inkscape:connector-curvature="0" />
+    <path
+       style="fill:#ff5c33;fill-opacity:1;fill-rule:evenodd;stroke:none;stroke-width:2.21945739"
+       d="m 101.69127,10.01711 68.8086,-52.441516 -48.09922,-44.424973 H 92.338629 L 119.06043,-41.756361 93.340714,0.6644833 Z"
+       id="path3405"
+       inkscape:connector-curvature="0" />
+    <path
+       style="fill:#ff3300;fill-opacity:1;fill-rule:evenodd;stroke:none;stroke-width:2.21945739"
+       d="M 114.91138,63.12668 53.451273,11.019176 83.179262,-39.418204 70.820435,-52.111053 -0.99438225,12.021244 99.880367,69.807114 Z"
+       id="path3407"
+       inkscape:connector-curvature="0" />
+    <text
+       xml:space="preserve"
+       style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:26.6334877px;line-height:0%;font-family:'Bitstream Vera Sans';-inkscape-font-specification:'Bitstream Vera Sans';text-align:start;writing-mode:lr-tb;text-anchor:start;opacity:1;fill:#ffffff;fill-opacity:0.95348834;stroke:none;stroke-width:0.88778293;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1"
+       x="111.34397"
+       y="52.794926"
+       id="text3409"
+       transform="scale(1.025627,0.97501333)"><tspan
+         sodipodi:role="line"
+         id="tspan3411"
+         x="111.34397"
+         y="52.794926"
+         style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:45.17999649px;line-height:1;font-family:'Padauk Book';-inkscape-font-specification:'Padauk Book, Normal';font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-feature-settings:normal;text-align:start;writing-mode:lr-tb;text-anchor:start;fill:#ffffff;fill-opacity:0.95348834;stroke:none;stroke-width:0.88778293;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1">KANARDIA</tspan></text>
+  </g>
+</svg>

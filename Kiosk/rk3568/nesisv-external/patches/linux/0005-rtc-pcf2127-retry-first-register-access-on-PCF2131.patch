@@ -1,0 +1,70 @@
+From: Rok <rok.kanardia.eu@gmail.com>
+Subject: [PATCH] rtc: pcf2127: retry the first register access on PCF2131
+
+pcf2127_configure_interrupt_pins() is the first register access the
+PCF2131 path performs, and on a battery-backed board it intermittently
+fails, aborting the probe with no RTC registered:
+
+  rtc-pcf2127-i2c 2-0053: failed to configure interrupt pins
+
+Once battery switch-over is enabled the chip is no longer power-on reset
+when the host boots, so whatever state its I2C slave was left in when
+host power went away persists. If the host died part-way through a
+transfer the slave is still waiting for clocks and does not answer the
+first transfer of the next boot. That attempt clocks the bus and ends in
+a STOP, which resynchronises the slave -- every access after it works,
+which is why the device is reachable from user space seconds later.
+
+Whether the probe succeeds tracks exactly whether the chip was power-on
+reset, and nothing else:
+
+  Control_3   host event      chip loses power?   probe
+  0xE0        power off       yes (no backup)     ok
+  0xE0        reboot          no                  fails
+  0x00/0x40   power off       no (runs on VBAT)   fails
+  0x00/0x40   VBAT removed    yes                 ok
+
+So this is not a marginal bus timing problem: it is chip state that only
+a power-on reset clears. Enabling battery switch-over, which is the
+point of fitting the part, removes the last event that used to clear it.
+
+i2c-rk3x has no bus recovery support (no bus_recovery_info, so the
+generic scl-gpios/sda-gpios binding does nothing), and it reports both a
+NACK and a held bus silently, as -ENXIO from rk3x_i2c_stop() and
+-ETIMEDOUT from rk3x_i2c_xfer_common() respectively. Retry once here
+instead, and report the error code so the two can be told apart.
+
+Signed-off-by: Rok <rok.kanardia.eu@gmail.com>
+---
+diff --git a/drivers/rtc/rtc-pcf2127.c b/drivers/rtc/rtc-pcf2127.c
+index 4806c11..22d16e4 100644
+--- a/drivers/rtc/rtc-pcf2127.c
++++ b/drivers/rtc/rtc-pcf2127.c
+@@ -1257,8 +1257,25 @@ static int pcf2127_probe(struct device *dev, struct regmap *regmap,
+ 		/* Configure int A/B pins, independently of alarm_irq. */
+ 		ret = pcf2127_configure_interrupt_pins(dev);
+ 		if (ret) {
+-			dev_err(dev, "failed to configure interrupt pins\n");
+-			return ret;
++			/*
++			 * This is the first register access of the probe. A
++			 * battery-backed PCF2131 is not power-on reset when the
++			 * host boots, so its I2C state machine can still be
++			 * part-way through the transfer that was interrupted
++			 * when host power went away, and it will not answer.
++			 * The failed attempt above clocks the bus and ends in a
++			 * STOP, which resynchronises the slave, so retry once
++			 * before giving up.
++			 */
++			dev_warn(dev, "interrupt pin config failed (%d), retrying\n",
++				 ret);
++
++			ret = pcf2127_configure_interrupt_pins(dev);
++			if (ret) {
++				dev_err(dev, "failed to configure interrupt pins: %d\n",
++					ret);
++				return ret;
++			}
+ 		}
+ 	}
+ 

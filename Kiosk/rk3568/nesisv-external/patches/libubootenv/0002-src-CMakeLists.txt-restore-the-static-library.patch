@@ -1,0 +1,42 @@
+From: Nesis V build <build@kanardia.eu>
+Subject: [PATCH] src/CMakeLists.txt: restore the static library
+
+Buildroot's 0001-src-CMakeLists.txt-do-not-force-the-build-of-a-share.patch
+drops upstream's ubootenv_static target so that the single remaining library
+follows BUILD_SHARED_LIBS. package/pkg-cmake.mk passes BUILD_SHARED_LIBS=ON
+unless BR2_STATIC_LIBS is set, so in BR2_SHARED_STATIC_LIBS mode the static
+archive is never produced, even though that mode asks for both.
+
+LinBoot is linked statically (it runs as /init out of the initramfs) and needs
+libubootenv.a, so bring the static target back. It is guarded by
+BUILD_SHARED_LIBS: in a static-only build the main ubootenv target is already
+the archive, and defining ubootenv_static as well would give two targets
+writing the same libubootenv.a.
+
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -22,6 +22,14 @@
+ add_library(ubootenv ${libubootenv_SOURCES} ${include_HEADERS})
+ SET_TARGET_PROPERTIES(ubootenv PROPERTIES VERSION ${VERSION} SOVERSION ${SOVERSION})
+ 
++# When the main library is built shared, additionally provide the static
++# archive that upstream used to install unconditionally. Guarded so that a
++# static-only build does not define two targets writing the same libubootenv.a.
++if (BUILD_SHARED_LIBS)
++ADD_LIBRARY(ubootenv_static STATIC ${libubootenv_SOURCES} ${include_HEADERS})
++SET_TARGET_PROPERTIES(ubootenv_static PROPERTIES OUTPUT_NAME ubootenv)
++endif (BUILD_SHARED_LIBS)
++
+ add_executable(fw_printenv fw_printenv.c)
+ target_link_libraries(ubootenv z)
+ if (NOT NO_YML_SUPPORT)
+@@ -32,6 +40,9 @@
+ add_custom_target(fw_setenv ALL ${CMAKE_COMMAND} -E create_symlink fw_printenv fw_setenv)
+ 
+ install (TARGETS ubootenv DESTINATION ${CMAKE_INSTALL_LIBDIR})
++if (BUILD_SHARED_LIBS)
++install (TARGETS ubootenv_static DESTINATION ${CMAKE_INSTALL_LIBDIR})
++endif (BUILD_SHARED_LIBS)
+ install (FILES libuboot.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+ install (TARGETS fw_printenv DESTINATION ${CMAKE_INSTALL_BINDIR})
+ install (PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/fw_setenv DESTINATION ${CMAKE_INSTALL_BINDIR})

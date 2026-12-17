@@ -1,0 +1,148 @@
+From 5640e4eb17acf8901f8f3df521f6c3eed15af972 Mon Sep 17 00:00:00 2001
+From: Rok Markovic <rok@kanardia.eu>
+Date: Thu, 19 Nov 2026 11:00:50 +0100
+Subject: [PATCH] media: rockchip: rkcif: set the IOMMU up again after a block
+ reset
+
+rkcif_runtime_suspend() resets the whole block, which resets its IOMMU
+as well, and the IOMMU only programs its page table and enables
+translation again in its own runtime resume. The IOMMU is a runtime PM
+supplier of the block through the device link the IOMMU core adds, but
+a consumer that suspends releases its suppliers with an asynchronous
+idle request.
+
+If the block is resumed before that request has run, the IOMMU never
+suspends and its driver still believes it is enabled, while the hardware
+comes back from the reset untranslated. The capture DMA then writes the
+buffer IOVAs straight to physical memory: the buffers stay empty and the
+system falls over a few seconds later with unrelated subsystems timing
+out. The restart that realigns a slipped frame boundary - a suspend
+immediately followed by a resume - hits this every time; a quick
+STREAMOFF/STREAMON can hit it too.
+
+Before resuming the block, let any suspend of it finish and, when it is
+suspended and has therefore reset the IOMMU, suspend the IOMMU
+synchronously, so that resuming the block resumes the IOMMU and sets it
+up again.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ .../platform/rockchip/rkcif/rkcif-common.h    |  5 ++
+ .../media/platform/rockchip/rkcif/rkcif-dev.c | 50 +++++++++++++++++++
+ .../platform/rockchip/rkcif/rkcif-stream.c    |  4 +-
+ 3 files changed, 57 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/rockchip/rkcif/rkcif-common.h b/drivers/media/platform/rockchip/rkcif/rkcif-common.h
+index b99258a88..9e3b3c2b9 100644
+--- a/drivers/media/platform/rockchip/rkcif/rkcif-common.h
++++ b/drivers/media/platform/rockchip/rkcif/rkcif-common.h
+@@ -270,6 +270,9 @@ struct rkcif_device {
+ 	struct reset_control *reset;
+ 	void __iomem *base_addr;
+ 
++	/* the IOMMU that the block reset in runtime suspend also resets */
++	struct device *iommu_dev;
++
+ 	struct rkcif_interface interfaces[RKCIF_IF_MAX];
+ 
+ 	struct media_device media_dev;
+@@ -278,4 +281,6 @@ struct rkcif_device {
+ 	struct dentry *debugfs_dir;
+ };
+ 
++int rkcif_pm_resume_and_get(struct rkcif_device *rkcif);
++
+ #endif
+diff --git a/drivers/media/platform/rockchip/rkcif/rkcif-dev.c b/drivers/media/platform/rockchip/rkcif/rkcif-dev.c
+index 630a5ccf5..af4b745c2 100644
+--- a/drivers/media/platform/rockchip/rkcif/rkcif-dev.c
++++ b/drivers/media/platform/rockchip/rkcif/rkcif-dev.c
+@@ -162,6 +162,52 @@ static irqreturn_t rkcif_isr(int irq, void *ctx)
+ 	return ret;
+ }
+ 
++static void rkcif_put_iommu(void *data)
++{
++	put_device(data);
++}
++
++static int rkcif_get_iommu(struct rkcif_device *rkcif)
++{
++	struct platform_device *pdev;
++	struct device_node *np;
++
++	np = of_parse_phandle(rkcif->dev->of_node, "iommus", 0);
++	if (!np)
++		return 0;
++
++	pdev = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!pdev)
++		return 0;
++
++	rkcif->iommu_dev = &pdev->dev;
++
++	return devm_add_action_or_reset(rkcif->dev, rkcif_put_iommu,
++					rkcif->iommu_dev);
++}
++
++/*
++ * rkcif_runtime_suspend() resets the IOMMU along with the block, and the IOMMU
++ * only programs itself again in its own runtime resume. It is a runtime PM
++ * supplier of the block, but device links put suppliers to sleep through an
++ * asynchronous idle request: when the block is resumed before that request has
++ * run, the IOMMU never suspends, stays enabled as far as its driver knows, and
++ * the DMA then runs untranslated, writing to the IOVAs as physical addresses.
++ *
++ * Let any suspend of the block finish and, if it did reset the IOMMU, suspend
++ * the IOMMU synchronously before resuming, so that it is set up again.
++ */
++int rkcif_pm_resume_and_get(struct rkcif_device *rkcif)
++{
++	pm_runtime_barrier(rkcif->dev);
++
++	if (rkcif->iommu_dev && pm_runtime_suspended(rkcif->dev))
++		pm_runtime_suspend(rkcif->iommu_dev);
++
++	return pm_runtime_resume_and_get(rkcif->dev);
++}
++
+ static int rkcif_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -206,6 +252,10 @@ static int rkcif_probe(struct platform_device *pdev)
+ 	if (IS_ERR(rkcif->reset))
+ 		return PTR_ERR(rkcif->reset);
+ 
++	ret = rkcif_get_iommu(rkcif);
++	if (ret)
++		return ret;
++
+ 	rkcif->grf = syscon_regmap_lookup_by_phandle(dev->of_node,
+ 						     "rockchip,grf");
+ 	if (IS_ERR(rkcif->grf))
+diff --git a/drivers/media/platform/rockchip/rkcif/rkcif-stream.c b/drivers/media/platform/rockchip/rkcif/rkcif-stream.c
+index 052fff79e..009659eae 100644
+--- a/drivers/media/platform/rockchip/rkcif/rkcif-stream.c
++++ b/drivers/media/platform/rockchip/rkcif/rkcif-stream.c
+@@ -339,7 +339,7 @@ static void rkcif_stream_restart_work(struct work_struct *work)
+ 			 "%s: cannot reset the block while other streams run\n",
+ 			 stream->vdev.name);
+ 	}
+-	ret = pm_runtime_resume_and_get(rkcif->dev);
++	ret = rkcif_pm_resume_and_get(rkcif);
+ 	if (ret < 0) {
+ 		pm_runtime_get_noresume(rkcif->dev);
+ 		dev_err(rkcif->dev, "failed to resume for the restart: %d\n",
+@@ -402,7 +402,7 @@ static int rkcif_stream_start_streaming(struct vb2_queue *queue,
+ 		goto err_out;
+ 	}
+ 
+-	ret = pm_runtime_resume_and_get(rkcif->dev);
++	ret = rkcif_pm_resume_and_get(rkcif);
+ 	if (ret < 0) {
+ 		dev_err(rkcif->dev, "failed to get runtime pm, %d\n", ret);
+ 		goto err_pipeline_stop;
+-- 
+2.43.0
+

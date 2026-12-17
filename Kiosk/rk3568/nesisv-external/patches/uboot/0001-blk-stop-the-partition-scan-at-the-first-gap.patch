@@ -1,0 +1,24 @@
+blk: stop the partition scan at the first gap
+
+part_create_block_devices() tries all 128 partition numbers, and each try
+reads the GPT again. On the Nesis V eMMC that is about 450 ms on first use, for
+10 partitions. Numbering must stay contiguous: anything after a gap gets no
+partition device.
+
+--- a/drivers/block/blk-uclass.c	2026-11-05 10:43:50.093978145 +0100
++++ b/drivers/block/blk-uclass.c	2026-11-05 10:43:50.121691049 +0100
+@@ -796,8 +796,13 @@
+ 
+ 	/* Add devices for each partition */
+ 	for (count = 0, part = 1; part <= MAX_SEARCH_PARTITIONS; part++) {
++		/*
++		 * Stop at the first gap: every lookup reads the GPT again, and
++		 * trying all 128 numbers costs about 450 ms on first use.
++		 * Partitions after a gap get no device here.
++		 */
+ 		if (part_get_info(desc, part, &info))
+-			continue;
++			break;
+ 		snprintf(devname, sizeof(devname), "%s:%d", blk_dev->name,
+ 			 part);
+ 

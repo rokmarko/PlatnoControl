@@ -1,0 +1,148 @@
+#!/bin/bash -e
+
+# *****************************************************************************
+
+#echo "Select COMPUTER:"
+#select COMPUTER in "A20" "Igep"; do
+#    echo "Selected $COMPUTER."
+#    break
+#done
+
+COMPUTER="A20"
+
+select TARGET in "Aetos" "NesisIII" "NesisIV"; do
+    echo "Selected $TARGET."
+    break
+done
+
+select SIZE in "7.0" "8.4" "10.1"; do
+		echo "Selected $SIZE."
+		break
+done
+
+read -p "Enter hardware version [4.0]: " HWVER
+HWVER=${HWVER:-"4.0"}
+
+read -p "Enter serial number [0]: " SERIAL
+SERIAL=${SERIAL:-"0"}
+
+# *****************************************************************************
+
+. common.sh
+
+#check_bunub
+
+LIST=$(cat /proc/partitions | grep "^ " | awk '! /[1-9]$/ {print $4","$3}')
+
+AVAIL_DEVICE=""
+for D in $LIST; do
+    DEV=$(echo $D | cut -d ',' -f 1)
+    CNT=$(echo $D | cut -d ',' -f 2)
+
+    if [[ $CNT -gt 4000000 ]]; then
+        if [[ $CNT -lt 64000000 ]]; then
+            AVAIL_DEVICE="$AVAIL_DEVICE $DEV,$CNT"
+        fi
+    fi
+done
+
+if [[ $AVAIL_DEVICE == "" ]]; then
+	echo "No valid memory media found!"
+	exit
+fi
+
+echo "Select device:"
+select D in $AVAIL_DEVICE; do
+	DEVICE=$(echo $D | cut -d ',' -f 1)
+	CNT=$(echo $D | cut -d ',' -f 2)
+	echo "Selected $DEVICE"
+	break
+done
+
+echo "OK1 ${DEVICE}[p0-9]"
+PARTITION_COUNT=$(cat /proc/partitions | { grep -cE "${DEVICE}(p)?[0-9]" || true; })
+echo "Number of partitions: $PARTITION_COUNT"
+
+# handle the mmc
+P=""
+if [[ $DEVICE =~ mmc.* ]]; then
+	P="p"
+fi
+
+DEV=/dev/${DEVICE}
+PART=${DEV}${P}
+
+echo "OK << $PART"
+
+sync
+
+if [[ $COMPUTER == "A20" ]]; then
+	sudo sgdisk -Z ${DEV}
+	sudo sgdisk -goS 52 ${DEV} \
+      -a16  -n 1:8kiB:+536kiB   -c 1:"u-boot"     -t 1:8301  ${DEV} \
+      -a16  -n 2:544k:+128kiB   -c 2:"u-env-old"  -t 2:8301  ${DEV} \
+      -a16  -n 3:1024kiB:+64kiB -c 3:"u-env-A"    -t 3:8301  ${DEV} \
+      -a16  -n 4:1152kiB:+64kiB -c 4:"u-env-B"    -t 4:8301  ${DEV} \
+            -n 5:4MiB:+12MiB    -c 5:"boot-f"     -t 5:8300  ${DEV} \
+            -n 6:0:+32M         -c 6:"boot-0"     -t 6:8300  ${DEV} \
+            -n 7:0:+32M         -c 7:"boot-1"     -t 7:8300  ${DEV} \
+            -n 8:0:+192M        -c 8:"root-data"  -t 8:8300  ${DEV} \
+            -n 9:0:+512M        -c 9:"root-0"     -t 9:8307  ${DEV} \
+            -n 10:0:+512M       -c 10:"root-1"    -t 10:8307 ${DEV} \
+            -n 11:0:+384M       -c 11:"logger"    -t 11:8300 ${DEV} \
+            -n 12:0:+4GiB       -c 12:"data"      -t 12:8300 ${DEV} \
+            -n 13:0:+3GiB       -c 13:"swap"      -t 13:8200 ${DEV} \
+            -n 14:0:0           -c 14:"map"       -t 14:8300 ${DEV}
+
+	sync
+	sleep 1
+
+	sudo /sbin/blockdev --rereadpt ${DEV}
+
+	sleep 1
+
+	sudo /sbin/mkfs.btrfs -fL "Root-Data" ${PART}8
+	sudo /sbin/mkfs.btrfs -fL "Data" ${PART}12
+	sudo /sbin/mkfs.btrfs -fL "Swap" ${PART}13
+	sudo /sbin/mkfs.ext4 -FF -L "Map" ${PART}14
+
+	sleep 1
+	sudo /sbin/blockdev --rereadpt ${DEV}
+
+	sudo dd if=olimex/boot/u-boot-sunxi-with-spl.bin of=${PART}1 conv=fsync
+	sudo dd if=HW_A20_/IMAGE_/boot.squashfs  of=${PART}6 conv=fsync bs=1M
+	sudo dd if=HW_A20_/IMAGE_/root.squashfs of=${PART}9 conv=fsync bs=1M
+fi
+
+sync
+sleep 1
+sudo /sbin/blockdev --rereadpt ${DEV}
+
+if [[ $COMPUTER == "A20" ]]; then
+	case $SIZE in
+		"7.0")
+			VIDEO="x:1024,y:600,depth:18,pclk_khz:51000,le:16,ri:209,up:22,lo:22,hs:30,vs:1,sync:0,vmode:0"
+			;;
+		"8.4")
+			VIDEO="x:800,y:600,depth:18,pclk_khz:40000,le:88,ri:40,up:19,lo:5,hs:128,vs:4,sync:3,vmode:0"
+			;;
+		"10.1")
+			VIDEO="x:1280,y:800,depth:18,pclk_khz:70000,le:88,ri:40,up:19,lo:5,hs:128,vs:4,sync:3,vmode:0"
+			;;
+	esac
+
+	sed -e "s+sn=.*+sn=${SERIAL}+" \
+	    -e "s+video=.*+video=${VIDEO}+" olimex/boot/u-boot-default.env > tmp_ENV
+
+	echo "boot-active=0" >> tmp_ENV
+	echo "boot-state=normal" >> tmp_ENV
+	echo "boot-file=skip" >> tmp_ENV
+	echo "hwver=$HWVER" >> tmp_ENV
+	echo "size=$SIZE" >> tmp_ENV
+	echo "model=$TARGET" >> tmp_ENV
+
+	mkenvimage -s 65536 -r -o tmp_ENV.bin tmp_ENV
+	sudo dd if=tmp_ENV.bin of=${PART}3 conv=fsync
+	sudo dd if=tmp_ENV.bin of=${PART}4 conv=fsync
+fi
+

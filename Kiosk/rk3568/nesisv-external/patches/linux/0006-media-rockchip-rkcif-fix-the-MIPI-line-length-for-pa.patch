@@ -1,0 +1,49 @@
+From cd367874f5583d1a1b8842a982f0f799dedb7bdd Mon Sep 17 00:00:00 2001
+From: Rok Markovic <rok@kanardia.eu>
+Date: Wed, 19 Aug 2026 14:52:44 +0200
+Subject: [PATCH] media: rockchip: rkcif: fix the MIPI line length for packed
+ YUV formats
+
+The MIPI capture path receives the packed YUV 4:2:2 formats as RAW8 and
+writes them through to memory untouched. RAW8 is a pass-through mode in
+which the capture block counts 8-bit samples rather than pixels, but the
+line length programmed into CTRL1 is taken straight from the pixel width,
+which is half the number of samples for a 16 bits per pixel format.
+
+The result is that only the first half of every line is captured, and the
+image occupies the left half of the buffer.
+
+Convert the line length by the bits per pixel for RAW8 formats. The Bayer
+RAW8 formats are 8 bits per pixel so this is a no-op for them, and the
+wider raw formats select their own RKCIF_MIPI_TYPE_RAW1x instead.
+
+Assisted-by: Claude:claude-opus-5
+---
+ .../platform/rockchip/rkcif/rkcif-capture-mipi.c     | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+diff --git a/drivers/media/platform/rockchip/rkcif/rkcif-capture-mipi.c b/drivers/media/platform/rockchip/rkcif/rkcif-capture-mipi.c
+index bc9518f..4678815 100644
+--- a/drivers/media/platform/rockchip/rkcif/rkcif-capture-mipi.c
++++ b/drivers/media/platform/rockchip/rkcif/rkcif-capture-mipi.c
+@@ -737,6 +737,18 @@ static int rkcif_mipi_start_streaming(struct rkcif_stream *stream)
+ 	width = stream->pix.width;
+ 	vlw = stream->pix.plane_fmt[0].bytesperline;
+ 
++	/*
++	 * RAW8 is a pass-through mode: the capture block counts 8-bit samples
++	 * rather than pixels, so a format that is received as RAW8 but carries
++	 * more than 8 bits per pixel needs its line length converted. This is
++	 * the case for the packed YUV 4:2:2 formats, which are 16 bits per
++	 * pixel; without this only the first half of every line is captured.
++	 * The Bayer RAW8 formats are 8 bits per pixel, so this is a no-op for
++	 * them, and the wider raw formats use their own RKCIF_MIPI_TYPE_RAW1x.
++	 */
++	if (active_out_fmt->mipi.type == RKCIF_MIPI_TYPE_RAW8)
++		width = width * active_out_fmt->depth / 8;
++
+ 	match_data = stream->rkcif->match_data->mipi;
+ 	if (match_data->mipi_ctrl0)
+ 		ctrl0 = match_data->mipi_ctrl0(stream, active_out_fmt);
+-- 
+2.43.0
+

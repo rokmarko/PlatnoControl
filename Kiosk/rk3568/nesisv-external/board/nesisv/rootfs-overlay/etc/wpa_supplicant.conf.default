@@ -1,0 +1,10 @@
+## Template for /rw/wpa_supplicant.conf. /etc/wpa_supplicant.conf is a symlink
+## to that file (the rootfs is read-only SquashFS); wifi-hotplug copies this
+## template there when it is missing. Add networks with wpa_cli + save_config.
+##
+## No network block on purpose: Buildroot's default carries an open
+## key_mgmt=NONE network, which joins any open AP in range.
+ctrl_interface=/var/run/wpa_supplicant
+update_config=1
+ap_scan=1
+country=SI

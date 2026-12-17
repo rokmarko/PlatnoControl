@@ -1,0 +1,47 @@
+From: Rok <rok.kanardia.eu@gmail.com>
+Subject: [PATCH] rtc: pcf2127: enable battery switch-over on PCF2131
+
+The PCF2131 comes out of power-on reset with Control_3 = 0xE0, i.e.
+PWRMNG = 111 -- battery switch-over disabled, VDD only, battery low
+detection disabled. This differs from the PCF2127/PCF2129, which power
+up with PWRMNG = 000.
+
+The driver never touches PWRMNG, so on a PCF2131 board with a backup
+cell wired to VBAT the chip ignores it entirely: every power cycle stops
+the oscillator, OSF is set, and pcf2127_rtc_read_time() rejects the time
+with "oscillator stop detected, date/time is not reliable" (-EINVAL).
+
+Clear PWRMNG in the Control_3 update that probe already performs, which
+selects battery switch-over in standard mode with battery low detection
+enabled. This is a no-op on PCF2127/PCF2129, which already default to
+that value.
+
+Signed-off-by: Rok <rok.kanardia.eu@gmail.com>
+---
+diff --git a/drivers/rtc/rtc-pcf2127.c b/drivers/rtc/rtc-pcf2127.c
+index ff20239..4806c11 100644
+--- a/drivers/rtc/rtc-pcf2127.c
++++ b/drivers/rtc/rtc-pcf2127.c
+@@ -1320,12 +1320,20 @@ static int pcf2127_probe(struct device *dev, struct regmap *regmap,
+ 	pcf2127_watchdog_init(dev, pcf2127);
+ 
+ 	/*
+-	 * Disable battery low/switch-over timestamp and interrupts.
+-	 * Clear battery interrupt flags which can block new trigger events.
++	 * Enable the battery switch-over in standard mode and battery low
++	 * detection (PWRMNG = 0).
++	 * Note: PCF2127/PCF2129 power up this way already, but PCF2131 comes
++	 * out of POR with PWRMNG = 111, i.e. switch-over disabled / VDD only.
++	 * Without this the backup cell is ignored and the oscillator stops on
++	 * every power cycle (OSF set, "date/time is not reliable" on resume).
++	 *
++	 * Also disable battery low/switch-over timestamp and interrupts and
++	 * clear battery interrupt flags which can block new trigger events.
+ 	 * Note: This is the default chip behaviour but added to ensure
+ 	 * correct tamper timestamp and interrupt function.
+ 	 */
+ 	ret = regmap_update_bits(pcf2127->regmap, PCF2127_REG_CTRL3,
++				 PCF2127_CTRL3_PM |
+ 				 PCF2127_BIT_CTRL3_BTSE |
+ 				 PCF2127_BIT_CTRL3_BIE |
+ 				 PCF2127_BIT_CTRL3_BLIE, 0);

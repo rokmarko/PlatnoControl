@@ -1,0 +1,59 @@
+From fb8acfedacb81ed6cd84aae8477ddea5b852a88c Mon Sep 17 00:00:00 2001
+From: Rok Markovic <rok@kanardia.eu>
+Date: Wed, 19 Aug 2026 08:07:52 +0200
+Subject: [PATCH 3/3] arm64: dts: rockchip: rk356x: add MIPI CSI-2 host node
+
+The RK3568 pairs its video capture block (VICAP) with a Synopsys
+DesignWare MIPI CSI-2 receiver at 0xfdfb0000, which feeds VICAP's port@1
+and takes its PHY from the Innosilicon CSI D-PHY. Both the receiver's
+binding and its driver are in tree, but the SoC node itself was never
+added, so the MIPI capture path cannot be described by a board file.
+
+Add the node, disabled by default, to be enabled by boards that route a
+CSI-2 source to it.
+
+Assisted-by: Claude:claude-opus-5
+---
+ arch/arm64/boot/dts/rockchip/rk356x-base.dtsi | 27 +++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+diff --git a/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi b/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
+index a583289..beb4242 100644
+--- a/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
++++ b/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
+@@ -639,6 +639,33 @@ vepu_mmu: iommu@fdee0800 {
+ 		#iommu-cells = <0>;
+ 	};
+ 
++	csi2: csi@fdfb0000 {
++		compatible = "rockchip,rk3568-mipi-csi2";
++		reg = <0x0 0xfdfb0000 0x0 0x10000>;
++		interrupts = <GIC_SPI 8 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 9 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "err1", "err2";
++		clocks = <&cru PCLK_CSI2HOST1>;
++		clock-names = "per";
++		phys = <&csi_dphy>;
++		power-domains = <&power RK3568_PD_VI>;
++		resets = <&cru SRST_P_CSI2HOST1>;
++		status = "disabled";
++
++		ports {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			csi2_in: port@0 {
++				reg = <0>;
++			};
++
++			csi2_out: port@1 {
++				reg = <1>;
++			};
++		};
++	};
++
+ 	vicap: video-capture@fdfe0000 {
+ 		compatible = "rockchip,rk3568-vicap";
+ 		reg = <0x0 0xfdfe0000 0x0 0x200>;
+-- 
+2.43.0
+

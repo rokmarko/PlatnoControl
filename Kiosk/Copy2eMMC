@@ -1,0 +1,63 @@
+#!/bin/sh
+
+# *****************************************************************************
+
+if [ -d /sys/block/mmcblk1/mmcblk1p9 ]; then
+	echo "existing fs"
+	exit 0
+fi
+
+echo default-on > /sys/class/leds/green/trigger
+
+DEV="/dev/mmcblk1"
+PART="${DEV}p"
+
+sgdisk -goS 52 ${DEV} \
+            -n 1:0:+32M     -c 1:"boot-0"    -t 1:8300 ${DEV} \
+            -n 2:0:+32M     -c 2:"boot-1"    -t 2:8300 ${DEV} \
+            -n 3:0:+512M    -c 3:"root-0"    -t 3:8307 ${DEV} \
+            -n 4:0:+512M    -c 4:"root-1"    -t 4:8307 ${DEV} \
+            -n 5:0:+192M    -c 5:"root-data" -t 5:8300 ${DEV} \
+            -n 6:0:+384M    -c 6:"logger"    -t 6:8300 ${DEV} \
+            -n 7:0:+4GiB    -c 7:"data"      -t 7:8300 ${DEV} \
+            -n 8:0:+3GiB    -c 8:"swap"      -t 8:8200 ${DEV} \
+            -n 9:0:0        -c 9:"map"       -t 9:8300 ${DEV}
+
+sync
+sleep 2
+partprobe ${DEV}
+sleep 1
+
+mkfs.btrfs -fqL "System" ${PART}5
+mkfs.btrfs -fqL "Data" ${PART}7
+mkfs.ext4  -FFL "Swap" ${PART}8
+#mkfs.btrfs -fL "Map" ${PART}9
+
+sleep 1
+partprobe ${DEV}
+
+flash_erase /dev/mtd0 0 0
+flash_erase /dev/mtd1 0 0
+flash_erase /dev/mtd2 0 0
+dd if=/db/u-boot-sunxi-with-spl.bin of=/dev/mtd0 conv=notrunc
+dd if=/rw/boot.squashfs of=${PART}1 conv=fsync bs=64k
+dd if=/rw/root.squashfs of=${PART}3 conv=fsync bs=64k
+
+fw_setenv -c /etc/fw_env.config.spi -f /rw/u-boot-default.env
+
+#pkill nesis
+#umount /map
+#mount /dev/sda1 /tmp/sda1/
+mount -o ro /dev/mmcblk0p14 /map
+echo "Copying MAPs."
+lzop -d /map/Map.img.lzo -c | dd of=${PART}9 bs=1M conv=fsync
+#pv /map/Map.img | dd of=/dev/mmcblk1p9 conv=notrunc,fsync bs=128k
+resize2fs ${PART}9
+
+sync
+echo none > /sys/class/leds/green/trigger
+
+#reboot
+
+#umount tmp_map
+

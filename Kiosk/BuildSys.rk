@@ -1,0 +1,48 @@
+#!/bin/bash -e
+
+#####################################################################
+# INITIAL CONFIG
+#####################################################################
+
+. common.sh
+. host.rk/environment-setup
+
+OURPWD=$PWD
+FAST=$1
+BASE=$OURPWD/root.rk
+IMAGES=rk3568/output-nesisv-2026.08.2/images
+ROOT_IMAGE=$IMAGES/rootfs.tar
+
+#####################################################################
+# test environment
+#####################################################################
+check_bunub
+
+#####################################################################
+# cleanup
+#####################################################################
+if ! [ -f $ROOT_IMAGE ]; then
+	echo "Root filesystem does not exist."
+	exit
+fi
+
+rm -rf $BASE
+mkdir $BASE && tar -C $BASE --anchored --exclude='./dev/*' -xvf $ROOT_IMAGE
+
+#####################################################################
+# Build Linboot
+#####################################################################
+install -CDv $IMAGES/image.itb -t $BASE/boot
+
+if ! [[ "$FAST" = "fast" ]]; then
+	rm -rf build.rk/LinBoot
+fi
+\cmake -B build.rk/LinBoot -S ../Private/LinBoot -DCMAKE_INSTALL_PREFIX=./root.rk -DLINBOOT_CPU=RK3568
+\cmake --build build.rk/LinBoot -j$(nproc) && \cmake --install build.rk/LinBoot
+
+###############################################################################
+# Cleanup
+###############################################################################
+rm -fv $BASE/usr/lib/fonts/*
+rm -rfv $BASE/usr/lib/qt/examples
+# rm -fv $BASE/etc/wpa_supplicant.conf

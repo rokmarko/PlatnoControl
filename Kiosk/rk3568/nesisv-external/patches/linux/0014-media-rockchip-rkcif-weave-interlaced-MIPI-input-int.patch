@@ -1,0 +1,386 @@
+From 3bc7e65ba659862eaf8826d6184a26f06b550ead Mon Sep 17 00:00:00 2001
+From: Rok Markovic <rok@kanardia.eu>
+Date: Thu, 19 Nov 2026 09:29:13 +0100
+Subject: [PATCH] media: rockchip: rkcif: weave interlaced MIPI input into one
+ buffer
+
+Analog video decoders such as the Techpoint TP9950 send PAL and NTSC one
+field per CSI-2 frame, at half the height of the picture. Captured as is,
+every buffer holds a single field, and nothing tells userspace which one.
+
+When the source reports an interleaved interlaced format
+(V4L2_FIELD_INTERLACED, _TB or _BT), capture half the lines per CSI-2
+frame and skip every other line in memory, and point the two ping-pong
+slots at the same buffer one line apart: slot 0 fills the even lines,
+slot 1 the odd lines, and the buffer completes when slot 1 is done. This
+is the scheme the vendor driver uses for interlaced input.
+
+Each slot moves on to the next buffer as soon as it has finished, so it
+still has a whole field to latch the new address, as in progressive
+ping-pong. On a capture restart, a frame that has only its first field
+goes back to the queue.
+
+The video node takes its field from the connected source rather than from
+the request, and link validation rejects a node format whose field no
+longer matches the source. The DVP path is unchanged and stays
+progressive.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ .../rockchip/rkcif/rkcif-capture-mipi.c       |  27 ++-
+ .../platform/rockchip/rkcif/rkcif-common.h    |   8 +
+ .../platform/rockchip/rkcif/rkcif-stream.c    | 169 ++++++++++++++++--
+ .../platform/rockchip/rkcif/rkcif-stream.h    |   5 +
+ 4 files changed, 193 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/media/platform/rockchip/rkcif/rkcif-capture-mipi.c b/drivers/media/platform/rockchip/rkcif/rkcif-capture-mipi.c
+index d1b6627d7..0a64f4411 100644
+--- a/drivers/media/platform/rockchip/rkcif/rkcif-capture-mipi.c
++++ b/drivers/media/platform/rockchip/rkcif/rkcif-capture-mipi.c
+@@ -835,17 +835,21 @@ static void rkcif_mipi_queue_buffer(struct rkcif_stream *stream,
+ 				    unsigned int index)
+ {
+ 	struct rkcif_buffer *buffer = stream->buffers[index];
+-	u32 frm_addr_y, frm_addr_uv;
++	u32 frm_addr_y, frm_addr_uv, offset = 0;
+ 
+ 	frm_addr_y = index ? RKCIF_MIPI_FRAME1_ADDR_Y :
+ 			     RKCIF_MIPI_FRAME0_ADDR_Y;
+ 	frm_addr_uv = index ? RKCIF_MIPI_FRAME1_ADDR_UV :
+ 			      RKCIF_MIPI_FRAME0_ADDR_UV;
+ 
++	/* the second field of a woven frame starts on the second line */
++	if (stream->interlaced && index)
++		offset = stream->pix.plane_fmt[0].bytesperline;
++
+ 	rkcif_mipi_stream_write(stream, frm_addr_y,
+-				buffer->buff_addr[RKCIF_PLANE_Y]);
++				buffer->buff_addr[RKCIF_PLANE_Y] + offset);
+ 	rkcif_mipi_stream_write(stream, frm_addr_uv,
+-				buffer->buff_addr[RKCIF_PLANE_UV]);
++				buffer->buff_addr[RKCIF_PLANE_UV] + offset);
+ }
+ 
+ static int rkcif_mipi_start_streaming(struct rkcif_stream *stream)
+@@ -866,6 +870,16 @@ static int rkcif_mipi_start_streaming(struct rkcif_stream *stream)
+ 	width = stream->pix.width;
+ 	vlw = stream->pix.plane_fmt[0].bytesperline;
+ 
++	/*
++	 * Interlaced input arrives one field per CSI-2 frame: capture half the
++	 * lines per frame and skip every other line in memory, so that the two
++	 * fields interleave in the buffer (see rkcif_stream_weave()).
++	 */
++	if (stream->interlaced) {
++		height /= 2;
++		vlw *= 2;
++	}
++
+ 	/*
+ 	 * RAW8 is a pass-through mode: the capture block counts 8-bit samples
+ 	 * rather than pixels, so a format that is received as RAW8 but carries
+@@ -1010,7 +1024,12 @@ irqreturn_t rkcif_mipi_isr(int irq, void *ctx)
+ 				if (stream->restart_pending)
+ 					continue;
+ 
+-				rkcif_stream_pingpong(stream);
++				if (stream->interlaced)
++					rkcif_stream_weave(stream,
++						intstat & RKCIF_MIPI_INT_FRAME0_END(stream->id),
++						intstat & RKCIF_MIPI_INT_FRAME1_END(stream->id));
++				else
++					rkcif_stream_pingpong(stream);
+ 			}
+ 		}
+ 	}
+diff --git a/drivers/media/platform/rockchip/rkcif/rkcif-common.h b/drivers/media/platform/rockchip/rkcif/rkcif-common.h
+index 1efc74d48..b99258a88 100644
+--- a/drivers/media/platform/rockchip/rkcif/rkcif-common.h
++++ b/drivers/media/platform/rockchip/rkcif/rkcif-common.h
+@@ -153,6 +153,14 @@ struct rkcif_stream {
+ 	int frame_idx;
+ 	int frame_phase;
+ 
++	/*
++	 * Interlaced input that arrives one field per frame (MIPI only): the
++	 * two ping-pong slots write the two fields of a frame into the same
++	 * buffer, one line apart. buffers[1] is the frame being completed,
++	 * buffers[0] the one slot 0 fills next (see rkcif_stream_weave()).
++	 */
++	bool interlaced;
++
+ 	/* in case of no available buffer, HW can write to the dummy buffer */
+ 	struct rkcif_dummy_buffer dummy;
+ 
+diff --git a/drivers/media/platform/rockchip/rkcif/rkcif-stream.c b/drivers/media/platform/rockchip/rkcif/rkcif-stream.c
+index de847873d..052fff79e 100644
+--- a/drivers/media/platform/rockchip/rkcif/rkcif-stream.c
++++ b/drivers/media/platform/rockchip/rkcif/rkcif-stream.c
+@@ -73,6 +73,7 @@ static void rkcif_stream_complete_buffer(struct rkcif_stream *stream,
+ 
+ 	vb->vb2_buf.timestamp = ktime_get_ns();
+ 	vb->sequence = stream->frame_idx;
++	vb->field = stream->pix.field;
+ 	vb2_buffer_done(&vb->vb2_buf, VB2_BUF_STATE_DONE);
+ 	stream->frame_idx++;
+ }
+@@ -102,6 +103,63 @@ void rkcif_stream_pingpong(struct rkcif_stream *stream)
+ 	stream->frame_phase = 1 - stream->frame_phase;
+ }
+ 
++/*
++ * Ping-pong for interlaced input. The hardware alternates between the slots,
++ * one field each: slot 0 writes the even lines of a buffer, slot 1 the odd
++ * lines of the same buffer. Each slot is pointed at the next buffer as soon as
++ * it has finished, which leaves it a whole field to latch the new address,
++ * exactly as in progressive ping-pong:
++ *
++ *   slot 0 done: the frame in buffers[1] still needs its second field, which
++ *                slot 1 is writing now; slot 0 moves on to the next buffer.
++ *   slot 1 done: buffers[1] holds both fields and completes; slot 1 follows
++ *                slot 0 into the buffer slot 0 has started.
++ *
++ * A slot 1 frame end while both slots still share a buffer means its first
++ * field was not seen: the capture (re)started on slot 1, or a slot 0 frame end
++ * was lost, e.g. while a restart was pending. The buffer then stays where it
++ * is and gets both fields on the next round, rather than completing half
++ * written - and then once more after the next slot 1 frame end.
++ */
++void rkcif_stream_weave(struct rkcif_stream *stream, bool first_done,
++			bool second_done)
++{
++	struct rkcif_buffer *buffer;
++
++	if (first_done) {
++		buffer = rkcif_stream_pop_buffer(stream);
++		if (buffer) {
++			buffer->is_dummy = false;
++		} else {
++			buffer = &stream->dummy.buffer;
++			buffer->is_dummy = true;
++			dev_dbg(stream->rkcif->dev,
++				"no buffer available, frame will be dropped\n");
++		}
++
++		stream->buffers[0] = buffer;
++		if (stream->queue_buffer)
++			stream->queue_buffer(stream, 0);
++	}
++
++	if (second_done && stream->buffers[1] != stream->buffers[0]) {
++		buffer = stream->buffers[1];
++		if (!buffer->is_dummy)
++			rkcif_stream_complete_buffer(stream, buffer);
++
++		stream->buffers[1] = stream->buffers[0];
++		if (stream->queue_buffer)
++			stream->queue_buffer(stream, 1);
++	}
++}
++
++bool rkcif_stream_field_is_interleaved(enum v4l2_field field)
++{
++	return field == V4L2_FIELD_INTERLACED ||
++	       field == V4L2_FIELD_INTERLACED_TB ||
++	       field == V4L2_FIELD_INTERLACED_BT;
++}
++
+ static int rkcif_stream_init_buffers(struct rkcif_stream *stream)
+ {
+ 	struct v4l2_pix_format_mplane *pix = &stream->pix;
+@@ -123,10 +181,19 @@ static int rkcif_stream_init_buffers(struct rkcif_stream *stream)
+ 	if (!stream->buffers[0])
+ 		goto err_dummy_free;
+ 
+-	stream->buffers[1] = rkcif_stream_pop_buffer(stream);
+-	if (!stream->buffers[1]) {
+-		stream->buffers[1] = &stream->dummy.buffer;
+-		stream->buffers[1]->is_dummy = true;
++	stream->buffers[0]->is_dummy = false;
++
++	if (stream->interlaced) {
++		/* both fields of a frame go to the same buffer */
++		stream->buffers[1] = stream->buffers[0];
++	} else {
++		stream->buffers[1] = rkcif_stream_pop_buffer(stream);
++		if (stream->buffers[1]) {
++			stream->buffers[1]->is_dummy = false;
++		} else {
++			stream->buffers[1] = &stream->dummy.buffer;
++			stream->buffers[1]->is_dummy = true;
++		}
+ 	}
+ 
+ 	if (stream->queue_buffer) {
+@@ -150,15 +217,15 @@ static void rkcif_stream_return_all_buffers(struct rkcif_stream *stream,
+ {
+ 	struct rkcif_buffer *buffer;
+ 
+-	if (stream->buffers[0] && !stream->buffers[0]->is_dummy) {
++	if (stream->buffers[0] && !stream->buffers[0]->is_dummy)
+ 		rkcif_stream_return_buffer(stream->buffers[0], state);
+-		stream->buffers[0] = NULL;
+-	}
+ 
+-	if (stream->buffers[1] && !stream->buffers[1]->is_dummy) {
++	/* in interlaced mode both slots may hold the buffer returned above */
++	if (stream->buffers[1] && stream->buffers[1] != stream->buffers[0] &&
++	    !stream->buffers[1]->is_dummy)
+ 		rkcif_stream_return_buffer(stream->buffers[1], state);
+-		stream->buffers[1] = NULL;
+-	}
++	stream->buffers[0] = NULL;
++	stream->buffers[1] = NULL;
+ 
+ 	while ((buffer = rkcif_stream_pop_buffer(stream)))
+ 		rkcif_stream_return_buffer(buffer, state);
+@@ -234,7 +301,7 @@ static int rkcif_stream_prepare_buffer(struct vb2_buffer *vb)
+ 		vb2_set_plane_payload(vb, i, size);
+ 	}
+ 
+-	vbuf->field = V4L2_FIELD_NONE;
++	vbuf->field = pix->field;
+ 
+ 	return 0;
+ }
+@@ -281,6 +348,18 @@ static void rkcif_stream_restart_work(struct work_struct *work)
+ 	}
+ 
+ 	stream->frame_phase = 0;
++
++	/*
++	 * A woven frame that has only one field yet is not worth keeping:
++	 * hand its buffer back to the queue and restart both slots on the
++	 * buffer slot 0 was about to fill.
++	 */
++	if (stream->interlaced && stream->buffers[1] != stream->buffers[0]) {
++		if (!stream->buffers[1]->is_dummy)
++			rkcif_stream_push_buffer(stream, stream->buffers[1]);
++		stream->buffers[1] = stream->buffers[0];
++	}
++
+ 	stream->queue_buffer(stream, 0);
+ 	stream->queue_buffer(stream, 1);
+ 	ret = stream->start_streaming(stream);
+@@ -312,6 +391,7 @@ static int rkcif_stream_start_streaming(struct vb2_queue *queue,
+ 
+ 	stream->frame_idx = 0;
+ 	stream->frame_phase = 0;
++	stream->interlaced = rkcif_stream_field_is_interleaved(stream->pix.field);
+ 	stream->misaligned_frames = 0;
+ 	stream->realign_disabled = false;
+ 	stream->restart_pending = false;
+@@ -396,21 +476,74 @@ static const struct vb2_ops rkcif_stream_vb2_ops = {
+ 	.stop_streaming = rkcif_stream_stop_streaming,
+ };
+ 
++/*
++ * The field order is not a property of the capture: it follows the source
++ * connected to the stream. Interleaved interlaced input (a frame of two
++ * fields that the source sends as one field per CSI-2 frame) is woven into
++ * one buffer, which only the MIPI path implements; everything else is
++ * captured progressive.
++ */
++static enum v4l2_field rkcif_stream_source_field(struct rkcif_stream *stream)
++{
++	struct v4l2_mbus_framefmt *source_fmt;
++	struct v4l2_subdev_state *state;
++	enum v4l2_field field = V4L2_FIELD_NONE;
++	struct media_device *mdev;
++	struct media_pad *remote;
++	struct v4l2_subdev *sd;
++
++	if (stream->interface->type != RKCIF_IF_MIPI)
++		return V4L2_FIELD_NONE;
++
++	/* rkcif_stream_register() fills the default format before the pad exists */
++	mdev = stream->vdev.entity.graph_obj.mdev;
++	if (!stream->pad.entity || !mdev)
++		return V4L2_FIELD_NONE;
++
++	mutex_lock(&mdev->graph_mutex);
++	remote = media_pad_remote_pad_first(&stream->pad);
++	mutex_unlock(&mdev->graph_mutex);
++	if (!remote || !is_media_entity_v4l2_subdev(remote->entity))
++		return V4L2_FIELD_NONE;
++
++	sd = media_entity_to_v4l2_subdev(remote->entity);
++	state = v4l2_subdev_lock_and_get_active_state(sd);
++	if (!state)
++		return V4L2_FIELD_NONE;
++
++	source_fmt = v4l2_subdev_state_get_format(state, remote->index,
++						  stream->id);
++	if (source_fmt && rkcif_stream_field_is_interleaved(source_fmt->field))
++		field = source_fmt->field;
++
++	v4l2_subdev_unlock_state(state);
++
++	return field;
++}
++
+ static int rkcif_stream_fill_format(struct rkcif_stream *stream,
+ 				    struct v4l2_pix_format_mplane *pix)
+ {
+ 	const struct rkcif_output_fmt *fmt;
++	enum v4l2_field field;
+ 	u32 height, width;
+ 	int ret;
+ 
++	field = rkcif_stream_source_field(stream);
++
+ 	fmt = rkcif_stream_find_output_fmt(stream, true, pix->pixelformat);
+ 	height = clamp_t(u32, pix->height, CIF_MIN_HEIGHT, CIF_MAX_HEIGHT);
+ 	width = clamp_t(u32, pix->width, CIF_MIN_WIDTH, CIF_MAX_WIDTH);
++
++	/* a woven frame has the same number of lines in both fields */
++	if (rkcif_stream_field_is_interleaved(field))
++		height &= ~1U;
++
+ 	ret = v4l2_fill_pixfmt_mp(pix, fmt->fourcc, width, height);
+ 	if (ret)
+ 		return ret;
+ 
+-	pix->field = V4L2_FIELD_NONE;
++	pix->field = field;
+ 
+ 	return 0;
+ }
+@@ -551,6 +684,18 @@ static int rkcif_stream_link_validate(struct media_link *link)
+ 		goto out;
+ 	}
+ 
++	/* the video node format was set before the source changed its field */
++	if (rkcif_stream_field_is_interleaved(source_fmt->field) !=
++	    rkcif_stream_field_is_interleaved(stream->pix.field)) {
++		dev_dbg(stream->rkcif->dev,
++			"link '%s':%u -> '%s':%u not valid: field %u != %u\n",
++			link->source->entity->name, link->source->index,
++			link->sink->entity->name, link->sink->index,
++			source_fmt->field, stream->pix.field);
++		ret = -EPIPE;
++		goto out;
++	}
++
+ 	ret = 0;
+ 
+ out:
+diff --git a/drivers/media/platform/rockchip/rkcif/rkcif-stream.h b/drivers/media/platform/rockchip/rkcif/rkcif-stream.h
+index 613471798..96be3f110 100644
+--- a/drivers/media/platform/rockchip/rkcif/rkcif-stream.h
++++ b/drivers/media/platform/rockchip/rkcif/rkcif-stream.h
+@@ -20,6 +20,11 @@
+ 
+ void rkcif_stream_pingpong(struct rkcif_stream *stream);
+ 
++void rkcif_stream_weave(struct rkcif_stream *stream, bool first_done,
++			bool second_done);
++
++bool rkcif_stream_field_is_interleaved(enum v4l2_field field);
++
+ void rkcif_stream_restart(struct rkcif_stream *stream);
+ 
+ int rkcif_stream_register(struct rkcif_device *rkcif,
+-- 
+2.43.0
+

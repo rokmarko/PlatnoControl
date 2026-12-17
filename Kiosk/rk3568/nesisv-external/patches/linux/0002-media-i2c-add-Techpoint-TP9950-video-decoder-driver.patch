@@ -1,0 +1,1157 @@
+From 89042170c9c42b8e9f2cdac1fcc5ebcebe10fec4 Mon Sep 17 00:00:00 2001
+From: Rok Markovic <rok@kanardia.eu>
+Date: Wed, 19 Aug 2026 08:07:52 +0200
+Subject: [PATCH 2/3] media: i2c: add Techpoint TP9950 video decoder driver
+
+Add a V4L2 sub-device driver for the Techpoint TP9950, a single channel
+HD analog video decoder with a MIPI CSI-2 transmitter. The driver
+supports 1080p25, 720p25 and the two SD standards, all as UYVY 4:2:2 on
+two CSI-2 data lanes.
+
+PAL and NTSC are reported as full interlaced frames, 960x576 and 960x480
+with V4L2_FIELD_INTERLACED. On the wire the decoder sends one field per
+CSI-2 frame, so the receiver has to weave two CSI-2 frames into one
+buffer.
+
+The part is not publicly documented. The register sequences here are
+taken from the Rockchip BSP driver, which is the only published
+description of it; the register file is banked, so the page a register
+lives on is carried in the CCI private bits of its address and the
+accessors switch pages on demand.
+
+The decoder has to be told whether to expect HD-TVI or AHD, and its
+detection register reports the input resolution but not which of the two
+it is. The driver therefore programs one flavour and falls back to the
+other if the decoder does not report a lock.
+
+Assisted-by: Claude:claude-opus-5
+---
+
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 5c52007f9..ff2b0dad2 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -1405,6 +1405,22 @@ config VIDEO_TC358746
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called tc358746.
+ 
++config VIDEO_TP9950
++	tristate "Techpoint TP9950 video decoder"
++	depends on VIDEO_DEV && PM && I2C
++	select MEDIA_CONTROLLER
++	select REGMAP_I2C
++	select V4L2_CCI_I2C
++	select V4L2_FWNODE
++	select VIDEO_V4L2_SUBDEV_API
++	help
++	  Support for the Techpoint TP9950 single channel HD analog video
++	  decoder. It accepts HD-TVI, AHD and CVBS input and outputs YUV
++	  4:2:2 over MIPI CSI-2.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called tp9950.
++
+ config VIDEO_TVP514X
+ 	tristate "Texas Instruments TVP514x video decoder"
+ 	depends on VIDEO_DEV && I2C
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index d04bd5724..9f167551c 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -154,6 +154,7 @@ obj-$(CONFIG_VIDEO_THP7312) += thp7312.o
+ obj-$(CONFIG_VIDEO_THS7303) += ths7303.o
+ obj-$(CONFIG_VIDEO_THS8200) += ths8200.o
+ obj-$(CONFIG_VIDEO_TLV320AIC23B) += tlv320aic23b.o
++obj-$(CONFIG_VIDEO_TP9950) += tp9950.o
+ obj-$(CONFIG_VIDEO_TVAUDIO) += tvaudio.o
+ obj-$(CONFIG_VIDEO_TVP514X) += tvp514x.o
+ obj-$(CONFIG_VIDEO_TVP5150) += tvp5150.o
+diff --git a/drivers/media/i2c/tp9950.c b/drivers/media/i2c/tp9950.c
+new file mode 100644
+index 000000000..0b3a8b52b
+--- /dev/null
++++ b/drivers/media/i2c/tp9950.c
+@@ -0,0 +1,1083 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * V4L2 driver for the Techpoint TP9950 HD analog video decoder
++ *
++ * Copyright (C) 2026 Kanardia d.o.o.
++ *
++ * The register sequences are taken from the Rockchip BSP driver
++ * (drivers/media/i2c/techpoint/techpoint_tp9950.c in the rockchip-linux
++ * kernel), which is the only published description of this part.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/cleanup.h>
++#include <linux/container_of.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/math64.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/pm_runtime.h>
++#include <linux/property.h>
++#include <linux/units.h>
++
++#include <media/v4l2-cci.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-event.h>
++#include <media/v4l2-fwnode.h>
++#include <media/v4l2-mediabus.h>
++
++/*
++ * The register file is banked: register 0x40 selects the page, and is itself
++ * readable and writable from every page. Page 0 is the video decoder (the
++ * TP9950 has a single channel, so there is only one decoder page), page 8 is
++ * the MIPI CSI-2 transmitter.
++ *
++ * The page is carried in the CCI private bits [31:28] of the register address,
++ * so that a register and the page it lives on can be named by one constant.
++ */
++#define TP9950_PAGE_DECODER			0x00
++#define TP9950_PAGE_MIPI			0x08
++
++#define TP9950_REG8(page, addr) \
++	(((page) << CCI_REG_PRIVATE_SHIFT) | CCI_REG8(addr))
++#define TP9950_DEC_REG(addr)	TP9950_REG8(TP9950_PAGE_DECODER, (addr))
++#define TP9950_MIPI_REG(addr)	TP9950_REG8(TP9950_PAGE_MIPI, (addr))
++
++#define TP9950_REG_PAGE_SELECT			CCI_REG8(0x40)
++
++/* Decoder page */
++#define TP9950_REG_STATUS			TP9950_DEC_REG(0x01)
++#define TP9950_STATUS_VIDEO_LOSS		BIT(7)
++#define TP9950_REG_DETECT			TP9950_DEC_REG(0x03)
++#define TP9950_DETECT_CVSTD			GENMASK(2, 0)
++#define TP9950_REG_CHIP_ID_H			TP9950_DEC_REG(0xfe)
++#define TP9950_REG_CHIP_ID_L			TP9950_DEC_REG(0xff)
++#define TP9950_CHIP_ID_H			0x28
++#define TP9950_CHIP_ID_L			0x50
++
++/* MIPI page */
++#define TP9950_REG_MIPI_RESET			TP9950_MIPI_REG(0x23)
++#define TP9950_MIPI_RESET_ASSERT		0x02
++#define TP9950_MIPI_RESET_RELEASE		0x00
++
++/*
++ * Video standards the decoder reports in TP9950_REG_DETECT. Only the values
++ * this driver can act on are named; the field also reports frame rates for
++ * which the BSP has no register sequence (see supported_modes below).
++ */
++#define TP9950_CVSTD_720P60			0x0
++#define TP9950_CVSTD_720P50			0x1
++#define TP9950_CVSTD_1080P30			0x2
++#define TP9950_CVSTD_1080P25			0x3
++#define TP9950_CVSTD_720P30			0x4
++#define TP9950_CVSTD_720P25			0x5
++#define TP9950_CVSTD_SD				0x6
++#define TP9950_CVSTD_UNKNOWN			0x7
++
++/* The MIPI transmitter always runs two lanes in the sequences below. */
++#define TP9950_DATA_LANES			2
++#define TP9950_BITS_PER_SAMPLE			16
++
++/* Time allowed for the decoder to lock onto the input after programming. */
++#define TP9950_LOCK_TIMEOUT_MS			300
++#define TP9950_LOCK_POLL_MS			20
++
++/*
++ * Analog HD flavour. The chip needs to be told which one to expect: the
++ * detection register reports the resolution but not whether the line is
++ * HD-TVI or AHD, so the driver programs one and falls back to the other if
++ * the decoder does not lock (see tp9950_enable_streams()).
++ */
++enum tp9950_std {
++	TP9950_STD_TVI,
++	TP9950_STD_AHD,
++};
++
++/*
++ * MIPI D-PHY clock (i.e. half the per-lane bit rate) for each mode. These are
++ * the rates the BSP names for this part; they are the only place a rate for
++ * the CSI-2 link appears, as the sequences below program the transmitter PLL
++ * by opaque register values.
++ */
++static const s64 tp9950_link_freqs[] = {
++	297000000,	/* 594 Mbps/lane, 1080p */
++	148500000,	/* 297 Mbps/lane, 720p */
++	74250000,	/* 148.5 Mbps/lane, SD */
++};
++
++#define TP9950_LINK_FREQ_1080P			0
++#define TP9950_LINK_FREQ_720P			1
++#define TP9950_LINK_FREQ_SD			2
++
++/*
++ * Written before every mode change, on top of whatever the previous mode left
++ * behind. Note the page switches this implies: the driver only emits a write
++ * to TP9950_REG_PAGE_SELECT when the page actually changes, so this produces
++ * the same bus traffic as the BSP sequence it is taken from.
++ */
++static const struct cci_reg_sequence tp9950_common_regs[] = {
++	{ TP9950_DEC_REG(0x41), 0x00 },
++	{ TP9950_MIPI_REG(0x01), 0xf8 },
++	{ TP9950_MIPI_REG(0x02), 0x01 },
++	{ TP9950_MIPI_REG(0x08), 0x03 },
++	{ TP9950_MIPI_REG(0x20), 0x12 },
++	{ TP9950_MIPI_REG(0x39), 0x00 },
++	{ TP9950_DEC_REG(0x4c), 0x40 },
++	{ TP9950_DEC_REG(0x4e), 0x00 },
++	{ TP9950_DEC_REG(0x27), 0x2d },
++	/* Free-run (no signal) outputs a blue screen; reset value is 0x30. */
++	{ TP9950_DEC_REG(0x2a), 0x34 },
++	{ TP9950_DEC_REG(0xfd), 0x80 },
++};
++
++static const struct cci_reg_sequence tp9950_1080p25_regs[] = {
++	{ TP9950_DEC_REG(0x02), 0x40 },
++	{ TP9950_DEC_REG(0x07), 0xc0 },
++	{ TP9950_DEC_REG(0x0b), 0xc0 },
++	{ TP9950_DEC_REG(0x0c), 0x03 },
++	{ TP9950_DEC_REG(0x0d), 0x50 },
++	{ TP9950_DEC_REG(0x15), 0x03 },
++	{ TP9950_DEC_REG(0x16), 0xd2 },
++	{ TP9950_DEC_REG(0x17), 0x80 },
++	{ TP9950_DEC_REG(0x18), 0x29 },
++	{ TP9950_DEC_REG(0x19), 0x38 },
++	{ TP9950_DEC_REG(0x1a), 0x47 },
++	{ TP9950_DEC_REG(0x1c), 0x0a },
++	{ TP9950_DEC_REG(0x1d), 0x50 },
++	{ TP9950_DEC_REG(0x20), 0x30 },
++	{ TP9950_DEC_REG(0x21), 0x84 },
++	{ TP9950_DEC_REG(0x22), 0x36 },
++	{ TP9950_DEC_REG(0x23), 0x3c },
++	{ TP9950_DEC_REG(0x2b), 0x60 },
++	{ TP9950_DEC_REG(0x2c), 0x0a },
++	{ TP9950_DEC_REG(0x2d), 0x30 },
++	{ TP9950_DEC_REG(0x2e), 0x70 },
++	{ TP9950_DEC_REG(0x30), 0x48 },
++	{ TP9950_DEC_REG(0x31), 0xbb },
++	{ TP9950_DEC_REG(0x32), 0x2e },
++	{ TP9950_DEC_REG(0x33), 0x90 },
++	{ TP9950_DEC_REG(0x35), 0x05 },
++	{ TP9950_DEC_REG(0x38), 0x00 },
++	{ TP9950_DEC_REG(0x39), 0x1c },
++};
++
++/* Applied on top of tp9950_1080p25_regs to expect AHD rather than HD-TVI. */
++static const struct cci_reg_sequence tp9950_1080p25_ahd_regs[] = {
++	{ TP9950_DEC_REG(0x02), 0x44 },
++	{ TP9950_DEC_REG(0x0d), 0x73 },
++	{ TP9950_DEC_REG(0x15), 0x01 },
++	{ TP9950_DEC_REG(0x16), 0xf0 },
++	{ TP9950_DEC_REG(0x18), 0x2a },
++	{ TP9950_DEC_REG(0x20), 0x3c },
++	{ TP9950_DEC_REG(0x21), 0x46 },
++	{ TP9950_DEC_REG(0x25), 0xfe },
++	{ TP9950_DEC_REG(0x26), 0x0d },
++	{ TP9950_DEC_REG(0x2c), 0x3a },
++	{ TP9950_DEC_REG(0x2d), 0x54 },
++	{ TP9950_DEC_REG(0x2e), 0x40 },
++	{ TP9950_DEC_REG(0x30), 0xa5 },
++	{ TP9950_DEC_REG(0x31), 0x86 },
++	{ TP9950_DEC_REG(0x32), 0xfb },
++	{ TP9950_DEC_REG(0x33), 0x60 },
++};
++
++static const struct cci_reg_sequence tp9950_1080p25_mipi_regs[] = {
++	{ TP9950_REG_MIPI_RESET, TP9950_MIPI_RESET_ASSERT },
++	{ TP9950_MIPI_REG(0x13), 0x04 },
++	{ TP9950_MIPI_REG(0x14), 0x46 },
++	{ TP9950_MIPI_REG(0x15), 0x09 },
++	{ TP9950_MIPI_REG(0x25), 0x08 },
++	{ TP9950_MIPI_REG(0x26), 0x04 },
++	{ TP9950_MIPI_REG(0x27), 0x0c },
++	{ TP9950_MIPI_REG(0x10), 0x88 },
++	{ TP9950_MIPI_REG(0x10), 0x08 },
++	{ TP9950_REG_MIPI_RESET, TP9950_MIPI_RESET_RELEASE },
++};
++
++static const struct cci_reg_sequence tp9950_720p25_regs[] = {
++	{ TP9950_DEC_REG(0x02), 0x42 },
++	{ TP9950_DEC_REG(0x07), 0xc0 },
++	{ TP9950_DEC_REG(0x0b), 0xc0 },
++	{ TP9950_DEC_REG(0x0c), 0x13 },
++	{ TP9950_DEC_REG(0x0d), 0x50 },
++	{ TP9950_DEC_REG(0x15), 0x13 },
++	{ TP9950_DEC_REG(0x16), 0x15 },
++	{ TP9950_DEC_REG(0x17), 0x00 },
++	{ TP9950_DEC_REG(0x18), 0x19 },
++	{ TP9950_DEC_REG(0x19), 0xd0 },
++	{ TP9950_DEC_REG(0x1a), 0x25 },
++	{ TP9950_DEC_REG(0x1c), 0x07 },
++	{ TP9950_DEC_REG(0x1d), 0xbc },
++	{ TP9950_DEC_REG(0x20), 0x30 },
++	{ TP9950_DEC_REG(0x21), 0x84 },
++	{ TP9950_DEC_REG(0x22), 0x36 },
++	{ TP9950_DEC_REG(0x23), 0x3c },
++	{ TP9950_DEC_REG(0x2b), 0x60 },
++	{ TP9950_DEC_REG(0x2c), 0x0a },
++	{ TP9950_DEC_REG(0x2d), 0x30 },
++	{ TP9950_DEC_REG(0x2e), 0x70 },
++	{ TP9950_DEC_REG(0x30), 0x48 },
++	{ TP9950_DEC_REG(0x31), 0xbb },
++	{ TP9950_DEC_REG(0x32), 0x2e },
++	{ TP9950_DEC_REG(0x33), 0x90 },
++	{ TP9950_DEC_REG(0x35), 0x25 },
++	{ TP9950_DEC_REG(0x38), 0x00 },
++	{ TP9950_DEC_REG(0x39), 0x18 },
++};
++
++static const struct cci_reg_sequence tp9950_720p25_ahd_regs[] = {
++	{ TP9950_DEC_REG(0x02), 0x46 },
++	{ TP9950_DEC_REG(0x0d), 0x71 },
++	{ TP9950_DEC_REG(0x18), 0x1b },
++	{ TP9950_DEC_REG(0x20), 0x40 },
++	{ TP9950_DEC_REG(0x21), 0x46 },
++	{ TP9950_DEC_REG(0x25), 0xfe },
++	{ TP9950_DEC_REG(0x26), 0x01 },
++	{ TP9950_DEC_REG(0x2c), 0x3a },
++	{ TP9950_DEC_REG(0x2d), 0x5a },
++	{ TP9950_DEC_REG(0x2e), 0x40 },
++	{ TP9950_DEC_REG(0x30), 0x9e },
++	{ TP9950_DEC_REG(0x31), 0x20 },
++	{ TP9950_DEC_REG(0x32), 0x10 },
++	{ TP9950_DEC_REG(0x33), 0x90 },
++};
++
++static const struct cci_reg_sequence tp9950_720p25_mipi_regs[] = {
++	{ TP9950_REG_MIPI_RESET, TP9950_MIPI_RESET_ASSERT },
++	{ TP9950_MIPI_REG(0x13), 0x24 },
++	{ TP9950_MIPI_REG(0x14), 0x46 },
++	{ TP9950_MIPI_REG(0x15), 0x09 },
++	{ TP9950_MIPI_REG(0x25), 0x08 },
++	{ TP9950_MIPI_REG(0x26), 0x01 },
++	{ TP9950_MIPI_REG(0x27), 0x0e },
++	{ TP9950_MIPI_REG(0x10), 0x88 },
++	{ TP9950_MIPI_REG(0x10), 0x08 },
++	{ TP9950_REG_MIPI_RESET, TP9950_MIPI_RESET_RELEASE },
++};
++
++static const struct cci_reg_sequence tp9950_pal_regs[] = {
++	{ TP9950_DEC_REG(0x02), 0x47 },
++	{ TP9950_DEC_REG(0x07), 0x80 },
++	{ TP9950_DEC_REG(0x0b), 0x80 },
++	{ TP9950_DEC_REG(0x0c), 0x13 },
++	{ TP9950_DEC_REG(0x0d), 0x51 },
++	{ TP9950_DEC_REG(0x15), 0x13 },
++	{ TP9950_DEC_REG(0x16), 0x76 },
++	{ TP9950_DEC_REG(0x17), 0x80 },
++	{ TP9950_DEC_REG(0x18), 0x17 },
++	{ TP9950_DEC_REG(0x19), 0x20 },
++	{ TP9950_DEC_REG(0x1a), 0x17 },
++	{ TP9950_DEC_REG(0x1c), 0x09 },
++	{ TP9950_DEC_REG(0x1d), 0x48 },
++	{ TP9950_DEC_REG(0x20), 0x48 },
++	{ TP9950_DEC_REG(0x21), 0x84 },
++	{ TP9950_DEC_REG(0x22), 0x37 },
++	{ TP9950_DEC_REG(0x23), 0x3f },
++	{ TP9950_DEC_REG(0x2b), 0x70 },
++	{ TP9950_DEC_REG(0x2c), 0x2a },
++	{ TP9950_DEC_REG(0x2d), 0x64 },
++	{ TP9950_DEC_REG(0x2e), 0x56 },
++	{ TP9950_DEC_REG(0x30), 0x7a },
++	{ TP9950_DEC_REG(0x31), 0x4a },
++	{ TP9950_DEC_REG(0x32), 0x4d },
++	{ TP9950_DEC_REG(0x33), 0xf0 },
++	{ TP9950_DEC_REG(0x35), 0x65 },
++	{ TP9950_DEC_REG(0x38), 0x00 },
++	{ TP9950_DEC_REG(0x39), 0x04 },
++};
++
++static const struct cci_reg_sequence tp9950_ntsc_regs[] = {
++	{ TP9950_DEC_REG(0x02), 0x47 },
++	{ TP9950_DEC_REG(0x07), 0x80 },
++	{ TP9950_DEC_REG(0x0b), 0x80 },
++	{ TP9950_DEC_REG(0x0c), 0x13 },
++	{ TP9950_DEC_REG(0x0d), 0x50 },
++	{ TP9950_DEC_REG(0x15), 0x13 },
++	{ TP9950_DEC_REG(0x16), 0x60 },
++	{ TP9950_DEC_REG(0x17), 0x80 },
++	{ TP9950_DEC_REG(0x18), 0x12 },
++	{ TP9950_DEC_REG(0x19), 0xf0 },
++	{ TP9950_DEC_REG(0x1a), 0x07 },
++	{ TP9950_DEC_REG(0x1c), 0x09 },
++	{ TP9950_DEC_REG(0x1d), 0x38 },
++	{ TP9950_DEC_REG(0x20), 0x40 },
++	{ TP9950_DEC_REG(0x21), 0x84 },
++	{ TP9950_DEC_REG(0x22), 0x36 },
++	{ TP9950_DEC_REG(0x23), 0x3c },
++	{ TP9950_DEC_REG(0x2b), 0x70 },
++	{ TP9950_DEC_REG(0x2c), 0x2a },
++	{ TP9950_DEC_REG(0x2d), 0x68 },
++	{ TP9950_DEC_REG(0x2e), 0x57 },
++	{ TP9950_DEC_REG(0x30), 0x62 },
++	{ TP9950_DEC_REG(0x31), 0xbb },
++	{ TP9950_DEC_REG(0x32), 0x96 },
++	{ TP9950_DEC_REG(0x33), 0xc0 },
++	{ TP9950_DEC_REG(0x35), 0x65 },
++	{ TP9950_DEC_REG(0x38), 0x00 },
++	{ TP9950_DEC_REG(0x39), 0x04 },
++};
++
++/* Both SD standards drive the CSI-2 transmitter the same way. */
++static const struct cci_reg_sequence tp9950_sd_mipi_regs[] = {
++	{ TP9950_REG_MIPI_RESET, TP9950_MIPI_RESET_ASSERT },
++	{ TP9950_MIPI_REG(0x13), 0x24 },
++	{ TP9950_MIPI_REG(0x14), 0x57 },
++	{ TP9950_MIPI_REG(0x15), 0x0e },
++	{ TP9950_MIPI_REG(0x25), 0x02 },
++	{ TP9950_MIPI_REG(0x26), 0x00 },
++	{ TP9950_MIPI_REG(0x27), 0x03 },
++	{ TP9950_MIPI_REG(0x10), 0x88 },
++	{ TP9950_MIPI_REG(0x10), 0x08 },
++	{ TP9950_REG_MIPI_RESET, TP9950_MIPI_RESET_RELEASE },
++};
++
++struct tp9950_mode {
++	u32 width;
++	u32 height;
++	u32 field;
++	u32 colorspace;
++	u32 link_freq_index;
++	u8 cvstd;
++	const struct cci_reg_sequence *regs;
++	unsigned int num_regs;
++	/* NULL for the SD modes, which have no analog HD flavours. */
++	const struct cci_reg_sequence *ahd_regs;
++	unsigned int num_ahd_regs;
++	const struct cci_reg_sequence *mipi_regs;
++	unsigned int num_mipi_regs;
++};
++
++/*
++ * The BSP only ships register sequences for the 25 fps HD modes, even though
++ * the decoder detects (and this driver reports, see tp9950_log_detected())
++ * 30 and 60 fps variants as well.
++ */
++static const struct tp9950_mode supported_modes[] = {
++	{
++		.width = 1920,
++		.height = 1080,
++		.field = V4L2_FIELD_NONE,
++		.colorspace = V4L2_COLORSPACE_REC709,
++		.link_freq_index = TP9950_LINK_FREQ_1080P,
++		.cvstd = TP9950_CVSTD_1080P25,
++		.regs = tp9950_1080p25_regs,
++		.num_regs = ARRAY_SIZE(tp9950_1080p25_regs),
++		.ahd_regs = tp9950_1080p25_ahd_regs,
++		.num_ahd_regs = ARRAY_SIZE(tp9950_1080p25_ahd_regs),
++		.mipi_regs = tp9950_1080p25_mipi_regs,
++		.num_mipi_regs = ARRAY_SIZE(tp9950_1080p25_mipi_regs),
++	}, {
++		.width = 1280,
++		.height = 720,
++		.field = V4L2_FIELD_NONE,
++		.colorspace = V4L2_COLORSPACE_REC709,
++		.link_freq_index = TP9950_LINK_FREQ_720P,
++		.cvstd = TP9950_CVSTD_720P25,
++		.regs = tp9950_720p25_regs,
++		.num_regs = ARRAY_SIZE(tp9950_720p25_regs),
++		.ahd_regs = tp9950_720p25_ahd_regs,
++		.num_ahd_regs = ARRAY_SIZE(tp9950_720p25_ahd_regs),
++		.mipi_regs = tp9950_720p25_mipi_regs,
++		.num_mipi_regs = ARRAY_SIZE(tp9950_720p25_mipi_regs),
++	}, {
++		/*
++		 * The SD standards are interlaced. The format describes the
++		 * whole frame - both fields, 960H wide - as
++		 * V4L2_FIELD_INTERLACED, but on the wire the decoder sends one
++		 * field per CSI-2 frame: VACTIVE (0x1a[7:4] : 0x19) is 288 for
++		 * PAL and 240 for NTSC, half of the height below. The receiver
++		 * weaves two consecutive CSI-2 frames into one buffer.
++		 */
++		/* PAL */
++		.width = 960,
++		.height = 576,
++		.field = V4L2_FIELD_INTERLACED,
++		.colorspace = V4L2_COLORSPACE_SMPTE170M,
++		.link_freq_index = TP9950_LINK_FREQ_SD,
++		.cvstd = TP9950_CVSTD_SD,
++		.regs = tp9950_pal_regs,
++		.num_regs = ARRAY_SIZE(tp9950_pal_regs),
++		.mipi_regs = tp9950_sd_mipi_regs,
++		.num_mipi_regs = ARRAY_SIZE(tp9950_sd_mipi_regs),
++	}, {
++		/* NTSC */
++		.width = 960,
++		.height = 480,
++		.field = V4L2_FIELD_INTERLACED,
++		.colorspace = V4L2_COLORSPACE_SMPTE170M,
++		.link_freq_index = TP9950_LINK_FREQ_SD,
++		.cvstd = TP9950_CVSTD_SD,
++		.regs = tp9950_ntsc_regs,
++		.num_regs = ARRAY_SIZE(tp9950_ntsc_regs),
++		.mipi_regs = tp9950_sd_mipi_regs,
++		.num_mipi_regs = ARRAY_SIZE(tp9950_sd_mipi_regs),
++	},
++};
++
++struct tp9950 {
++	struct device *dev;
++	struct regmap *cci;
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++	struct gpio_desc *reset_gpio;
++
++	struct v4l2_ctrl_handler handler;
++	struct v4l2_ctrl *link_freq;
++	struct v4l2_ctrl *pixel_rate;
++
++	/* Serialises the page register against the paged accessors below. */
++	struct mutex page_lock;
++	int current_page;
++};
++
++static inline struct tp9950 *to_tp9950(struct v4l2_subdev *sd)
++{
++	return container_of_const(sd, struct tp9950, sd);
++}
++
++static int tp9950_select_page(struct tp9950 *tp9950, u32 reg, int *err)
++{
++	u8 page = FIELD_GET(CCI_REG_PRIVATE_MASK, reg);
++	int ret;
++
++	lockdep_assert_held(&tp9950->page_lock);
++
++	if (tp9950->current_page == page)
++		return 0;
++
++	ret = cci_write(tp9950->cci, TP9950_REG_PAGE_SELECT, page, err);
++	if (ret) {
++		/* The chip may or may not have taken the write; assume not. */
++		tp9950->current_page = -1;
++		return ret;
++	}
++
++	tp9950->current_page = page;
++
++	return 0;
++}
++
++static int tp9950_read(struct tp9950 *tp9950, u32 reg, u64 *val, int *err)
++{
++	int ret;
++
++	guard(mutex)(&tp9950->page_lock);
++
++	ret = tp9950_select_page(tp9950, reg, err);
++	if (ret)
++		return ret;
++
++	return cci_read(tp9950->cci, reg & ~CCI_REG_PRIVATE_MASK, val, err);
++}
++
++static int tp9950_write(struct tp9950 *tp9950, u32 reg, u64 val, int *err)
++{
++	int ret;
++
++	guard(mutex)(&tp9950->page_lock);
++
++	ret = tp9950_select_page(tp9950, reg, err);
++	if (ret)
++		return ret;
++
++	return cci_write(tp9950->cci, reg & ~CCI_REG_PRIVATE_MASK, val, err);
++}
++
++static int tp9950_multi_reg_write(struct tp9950 *tp9950,
++				  const struct cci_reg_sequence *regs,
++				  unsigned int num_regs, int *err)
++{
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < num_regs; i++) {
++		ret = tp9950_write(tp9950, regs[i].reg, regs[i].val, err);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static const char *tp9950_cvstd_name(u8 cvstd)
++{
++	static const char * const names[] = {
++		[TP9950_CVSTD_720P60]	= "720p60",
++		[TP9950_CVSTD_720P50]	= "720p50",
++		[TP9950_CVSTD_1080P30]	= "1080p30",
++		[TP9950_CVSTD_1080P25]	= "1080p25",
++		[TP9950_CVSTD_720P30]	= "720p30",
++		[TP9950_CVSTD_720P25]	= "720p25",
++		[TP9950_CVSTD_SD]	= "SD",
++		[TP9950_CVSTD_UNKNOWN]	= "unknown",
++	};
++
++	return names[cvstd & TP9950_DETECT_CVSTD];
++}
++
++/*
++ * Report what the decoder says is on the wire. The driver programs the mode
++ * userspace asked for rather than the detected one - the capture pipeline is
++ * configured for the negotiated format and cannot follow the input on its own
++ * - so a mismatch here is the first thing to look at when there is no picture.
++ */
++static void tp9950_log_detected(struct tp9950 *tp9950,
++				const struct tp9950_mode *mode)
++{
++	u64 detect;
++
++	if (tp9950_read(tp9950, TP9950_REG_DETECT, &detect, NULL))
++		return;
++
++	detect &= TP9950_DETECT_CVSTD;
++	if (detect == mode->cvstd) {
++		dev_dbg(tp9950->dev, "input detected as %s, as configured\n",
++			tp9950_cvstd_name(detect));
++		return;
++	}
++
++	dev_warn(tp9950->dev,
++		 "input detected as %s, but configured for %ux%u (%s)\n",
++		 tp9950_cvstd_name(detect), mode->width, mode->height,
++		 tp9950_cvstd_name(mode->cvstd));
++}
++
++static bool tp9950_wait_for_lock(struct tp9950 *tp9950)
++{
++	unsigned int elapsed;
++	u64 status;
++
++	for (elapsed = 0; elapsed < TP9950_LOCK_TIMEOUT_MS;
++	     elapsed += TP9950_LOCK_POLL_MS) {
++		fsleep(TP9950_LOCK_POLL_MS * USEC_PER_MSEC);
++
++		if (tp9950_read(tp9950, TP9950_REG_STATUS, &status, NULL))
++			return false;
++
++		dev_dbg(tp9950->dev, "status 0x%02llx after %u ms\n", status,
++			elapsed);
++
++		if (!(status & TP9950_STATUS_VIDEO_LOSS))
++			return true;
++	}
++
++	return false;
++}
++
++static int tp9950_setup(struct tp9950 *tp9950, const struct tp9950_mode *mode,
++			enum tp9950_std std)
++{
++	int ret = 0;
++
++	tp9950_multi_reg_write(tp9950, tp9950_common_regs,
++			       ARRAY_SIZE(tp9950_common_regs), &ret);
++	tp9950_multi_reg_write(tp9950, mode->regs, mode->num_regs, &ret);
++
++	if (std == TP9950_STD_AHD && mode->ahd_regs)
++		tp9950_multi_reg_write(tp9950, mode->ahd_regs,
++				       mode->num_ahd_regs, &ret);
++
++	tp9950_multi_reg_write(tp9950, mode->mipi_regs, mode->num_mipi_regs,
++			       &ret);
++
++	return ret;
++}
++
++static int tp9950_enable_streams(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state, u32 pad,
++				 u64 streams_mask)
++{
++	struct tp9950 *tp9950 = to_tp9950(sd);
++	const struct v4l2_mbus_framefmt *fmt;
++	const struct tp9950_mode *mode;
++	unsigned int i;
++	bool locked;
++	int ret;
++
++	fmt = v4l2_subdev_state_get_format(state, 0);
++
++	mode = &supported_modes[0];
++	for (i = 0; i < ARRAY_SIZE(supported_modes); i++) {
++		if (supported_modes[i].width == fmt->width &&
++		    supported_modes[i].height == fmt->height) {
++			mode = &supported_modes[i];
++			break;
++		}
++	}
++
++	ret = pm_runtime_resume_and_get(tp9950->dev);
++	if (ret < 0)
++		return ret;
++
++	ret = tp9950_setup(tp9950, mode, TP9950_STD_AHD);
++	if (ret)
++		goto err_rpm_put;
++
++	/*
++	 * The detection register tells the resolution apart but not AHD from
++	 * HD-TVI, so try the other flavour if the decoder does not lock. Both
++	 * are programmed the same way bar a handful of tuning registers, and
++	 * the SD modes have only one flavour.
++	 */
++	locked = tp9950_wait_for_lock(tp9950);
++
++	if (!locked && mode->ahd_regs) {
++		dev_dbg(tp9950->dev, "no lock as AHD, retrying as HD-TVI\n");
++
++		ret = tp9950_setup(tp9950, mode, TP9950_STD_TVI);
++		if (ret)
++			goto err_rpm_put;
++
++		locked = tp9950_wait_for_lock(tp9950);
++	}
++
++	if (!locked)
++		dev_warn(tp9950->dev,
++			 "no video detected on the analog input\n");
++
++	tp9950_log_detected(tp9950, mode);
++
++	return 0;
++
++err_rpm_put:
++	pm_runtime_put(tp9950->dev);
++	return ret;
++}
++
++static int tp9950_disable_streams(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state, u32 pad,
++				  u64 streams_mask)
++{
++	struct tp9950 *tp9950 = to_tp9950(sd);
++	int ret;
++
++	/* Holding the transmitter in reset stops it driving the lanes. */
++	ret = tp9950_write(tp9950, TP9950_REG_MIPI_RESET,
++			   TP9950_MIPI_RESET_ASSERT, NULL);
++	if (ret)
++		dev_err(tp9950->dev, "failed to stop the CSI-2 transmitter\n");
++
++	pm_runtime_put(tp9950->dev);
++
++	return ret;
++}
++
++static int tp9950_g_input_status(struct v4l2_subdev *sd, u32 *status)
++{
++	struct tp9950 *tp9950 = to_tp9950(sd);
++	u64 val;
++	int ret;
++
++	ret = pm_runtime_get_if_in_use(tp9950->dev);
++	if (ret <= 0) {
++		*status = V4L2_IN_ST_NO_POWER;
++		return ret < 0 ? ret : 0;
++	}
++
++	ret = tp9950_read(tp9950, TP9950_REG_STATUS, &val, NULL);
++	if (!ret)
++		*status = (val & TP9950_STATUS_VIDEO_LOSS) ?
++			  V4L2_IN_ST_NO_SIGNAL : 0;
++
++	pm_runtime_put(tp9950->dev);
++
++	return ret;
++}
++
++static int tp9950_enum_mbus_code(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_mbus_code_enum *code)
++{
++	if (code->index)
++		return -EINVAL;
++
++	code->code = MEDIA_BUS_FMT_UYVY8_1X16;
++
++	return 0;
++}
++
++static int tp9950_enum_frame_size(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state,
++				  struct v4l2_subdev_frame_size_enum *fse)
++{
++	if (fse->index >= ARRAY_SIZE(supported_modes))
++		return -EINVAL;
++
++	if (fse->code != MEDIA_BUS_FMT_UYVY8_1X16)
++		return -EINVAL;
++
++	fse->min_width = supported_modes[fse->index].width;
++	fse->max_width = fse->min_width;
++	fse->min_height = supported_modes[fse->index].height;
++	fse->max_height = fse->min_height;
++
++	return 0;
++}
++
++static int tp9950_set_pad_format(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_format *fmt)
++{
++	struct tp9950 *tp9950 = to_tp9950(sd);
++	const struct tp9950_mode *mode;
++	int ret;
++
++	mode = v4l2_find_nearest_size(supported_modes,
++				      ARRAY_SIZE(supported_modes),
++				      width, height,
++				      fmt->format.width, fmt->format.height);
++
++	fmt->format.code = MEDIA_BUS_FMT_UYVY8_1X16;
++	fmt->format.width = mode->width;
++	fmt->format.height = mode->height;
++	fmt->format.field = mode->field;
++	fmt->format.colorspace = mode->colorspace;
++	fmt->format.ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
++	fmt->format.quantization = V4L2_QUANTIZATION_LIM_RANGE;
++	fmt->format.xfer_func = V4L2_XFER_FUNC_DEFAULT;
++
++	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE) {
++		s64 link_freq = tp9950_link_freqs[mode->link_freq_index];
++		s64 pixel_rate;
++
++		ret = __v4l2_ctrl_s_ctrl(tp9950->link_freq,
++					 mode->link_freq_index);
++		if (ret)
++			return ret;
++
++		/* DDR link, so two bits per lane per link clock. */
++		pixel_rate = div_s64(link_freq * 2 * TP9950_DATA_LANES,
++				     TP9950_BITS_PER_SAMPLE);
++		ret = __v4l2_ctrl_s_ctrl_int64(tp9950->pixel_rate, pixel_rate);
++		if (ret)
++			return ret;
++	}
++
++	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
++
++	return 0;
++}
++
++static int tp9950_init_state(struct v4l2_subdev *sd,
++			     struct v4l2_subdev_state *state)
++{
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_TRY,
++		.format = {
++			.code = MEDIA_BUS_FMT_UYVY8_1X16,
++			.width = supported_modes[0].width,
++			.height = supported_modes[0].height,
++		},
++	};
++
++	return tp9950_set_pad_format(sd, state, &fmt);
++}
++
++static const struct v4l2_subdev_core_ops tp9950_core_ops = {
++	.subscribe_event = v4l2_ctrl_subdev_subscribe_event,
++	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
++};
++
++static const struct v4l2_subdev_video_ops tp9950_video_ops = {
++	.s_stream = v4l2_subdev_s_stream_helper,
++	.g_input_status = tp9950_g_input_status,
++};
++
++static const struct v4l2_subdev_pad_ops tp9950_pad_ops = {
++	.enum_mbus_code = tp9950_enum_mbus_code,
++	.enum_frame_size = tp9950_enum_frame_size,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.set_fmt = tp9950_set_pad_format,
++	.enable_streams = tp9950_enable_streams,
++	.disable_streams = tp9950_disable_streams,
++};
++
++static const struct v4l2_subdev_ops tp9950_subdev_ops = {
++	.core = &tp9950_core_ops,
++	.video = &tp9950_video_ops,
++	.pad = &tp9950_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops tp9950_internal_ops = {
++	.init_state = tp9950_init_state,
++};
++
++static int tp9950_power_on(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct tp9950 *tp9950 = to_tp9950(sd);
++
++	/*
++	 * Reset clears the page register along with everything else, so the
++	 * cached page has to go with it.
++	 */
++	scoped_guard(mutex, &tp9950->page_lock)
++		tp9950->current_page = -1;
++
++	if (tp9950->reset_gpio) {
++		gpiod_set_value_cansleep(tp9950->reset_gpio, 1);
++		fsleep(10 * USEC_PER_MSEC);
++		gpiod_set_value_cansleep(tp9950->reset_gpio, 0);
++	}
++
++	/* Let the internal oscillator and PLL settle before the first access. */
++	fsleep(20 * USEC_PER_MSEC);
++
++	return 0;
++}
++
++static int tp9950_power_off(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct tp9950 *tp9950 = to_tp9950(sd);
++
++	gpiod_set_value_cansleep(tp9950->reset_gpio, 1);
++
++	scoped_guard(mutex, &tp9950->page_lock)
++		tp9950->current_page = -1;
++
++	return 0;
++}
++
++static int tp9950_identify_chip(struct tp9950 *tp9950)
++{
++	u64 id_h, id_l;
++	int ret = 0;
++
++	tp9950_read(tp9950, TP9950_REG_CHIP_ID_H, &id_h, &ret);
++	tp9950_read(tp9950, TP9950_REG_CHIP_ID_L, &id_l, &ret);
++	if (ret)
++		return dev_err_probe(tp9950->dev, ret,
++				     "failed to read the chip ID\n");
++
++	if (id_h != TP9950_CHIP_ID_H || id_l != TP9950_CHIP_ID_L)
++		return dev_err_probe(tp9950->dev, -ENODEV,
++				     "unexpected chip ID %02llx%02llx\n",
++				     id_h, id_l);
++
++	return 0;
++}
++
++static int tp9950_init_controls(struct tp9950 *tp9950)
++{
++	struct v4l2_ctrl_handler *hdlr = &tp9950->handler;
++	const struct tp9950_mode *mode = &supported_modes[0];
++	s64 pixel_rate;
++	int ret;
++
++	v4l2_ctrl_handler_init(hdlr, 2);
++
++	tp9950->link_freq = v4l2_ctrl_new_int_menu(hdlr, NULL,
++						   V4L2_CID_LINK_FREQ,
++						   ARRAY_SIZE(tp9950_link_freqs) - 1,
++						   mode->link_freq_index,
++						   tp9950_link_freqs);
++	if (tp9950->link_freq)
++		tp9950->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	pixel_rate = div_s64(tp9950_link_freqs[mode->link_freq_index] * 2 *
++			     TP9950_DATA_LANES, TP9950_BITS_PER_SAMPLE);
++	tp9950->pixel_rate = v4l2_ctrl_new_std(hdlr, NULL,
++					       V4L2_CID_PIXEL_RATE, 1,
++					       S64_MAX, 1, pixel_rate);
++	if (tp9950->pixel_rate)
++		tp9950->pixel_rate->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	if (hdlr->error) {
++		ret = hdlr->error;
++		dev_err(tp9950->dev, "control init failed (%d)\n", ret);
++		v4l2_ctrl_handler_free(hdlr);
++		return ret;
++	}
++
++	tp9950->sd.ctrl_handler = hdlr;
++
++	return 0;
++}
++
++static int tp9950_parse_endpoint(struct tp9950 *tp9950)
++{
++	struct v4l2_fwnode_endpoint bus_cfg = {
++		.bus_type = V4L2_MBUS_CSI2_DPHY,
++	};
++	unsigned long link_freq_bitmap;
++	struct fwnode_handle *ep;
++	int ret;
++
++	ep = fwnode_graph_get_next_endpoint(dev_fwnode(tp9950->dev), NULL);
++	if (!ep)
++		return dev_err_probe(tp9950->dev, -ENXIO, "no endpoint node\n");
++
++	ret = v4l2_fwnode_endpoint_alloc_parse(ep, &bus_cfg);
++	fwnode_handle_put(ep);
++	if (ret)
++		return ret;
++
++	/*
++	 * The decoder can also drive a single lane, but the register sequences
++	 * this driver carries all configure the transmitter for two.
++	 */
++	if (bus_cfg.bus.mipi_csi2.num_data_lanes != TP9950_DATA_LANES) {
++		ret = dev_err_probe(tp9950->dev, -EINVAL,
++				    "only %u data lanes are supported\n",
++				    TP9950_DATA_LANES);
++		goto out;
++	}
++
++	ret = v4l2_link_freq_to_bitmap(tp9950->dev, bus_cfg.link_frequencies,
++				       bus_cfg.nr_of_link_frequencies,
++				       tp9950_link_freqs,
++				       ARRAY_SIZE(tp9950_link_freqs),
++				       &link_freq_bitmap);
++	if (ret)
++		goto out;
++
++	/*
++	 * Which link frequency is used follows from the video mode, and every
++	 * mode is always available, so the board has no say in the matter: all
++	 * of them have to be listed.
++	 */
++	if (link_freq_bitmap != GENMASK(ARRAY_SIZE(tp9950_link_freqs) - 1, 0)) {
++		ret = dev_err_probe(tp9950->dev, -EINVAL,
++				    "link-frequencies must list %lld, %lld and %lld\n",
++				    tp9950_link_freqs[0], tp9950_link_freqs[1],
++				    tp9950_link_freqs[2]);
++		goto out;
++	}
++
++out:
++	v4l2_fwnode_endpoint_free(&bus_cfg);
++
++	return ret;
++}
++
++static int tp9950_probe(struct i2c_client *client)
++{
++	struct tp9950 *tp9950;
++	int ret;
++
++	tp9950 = devm_kzalloc(&client->dev, sizeof(*tp9950), GFP_KERNEL);
++	if (!tp9950)
++		return -ENOMEM;
++
++	tp9950->dev = &client->dev;
++	tp9950->current_page = -1;
++
++	v4l2_i2c_subdev_init(&tp9950->sd, client, &tp9950_subdev_ops);
++	tp9950->sd.internal_ops = &tp9950_internal_ops;
++
++	tp9950->cci = devm_cci_regmap_init_i2c(client, 8);
++	if (IS_ERR(tp9950->cci))
++		return dev_err_probe(tp9950->dev, PTR_ERR(tp9950->cci),
++				     "failed to initialize CCI\n");
++
++	ret = devm_mutex_init(tp9950->dev, &tp9950->page_lock);
++	if (ret)
++		return ret;
++
++	ret = tp9950_parse_endpoint(tp9950);
++	if (ret)
++		return ret;
++
++	tp9950->reset_gpio = devm_gpiod_get_optional(tp9950->dev, "reset",
++						     GPIOD_OUT_HIGH);
++	if (IS_ERR(tp9950->reset_gpio))
++		return dev_err_probe(tp9950->dev, PTR_ERR(tp9950->reset_gpio),
++				     "failed to get the reset GPIO\n");
++
++	ret = tp9950_power_on(tp9950->dev);
++	if (ret)
++		return ret;
++
++	ret = tp9950_identify_chip(tp9950);
++	if (ret)
++		goto err_power_off;
++
++	ret = tp9950_init_controls(tp9950);
++	if (ret)
++		goto err_power_off;
++
++	tp9950->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE | V4L2_SUBDEV_FL_HAS_EVENTS;
++	tp9950->sd.entity.function = MEDIA_ENT_F_VID_IF_BRIDGE;
++	tp9950->pad.flags = MEDIA_PAD_FL_SOURCE;
++
++	ret = media_entity_pads_init(&tp9950->sd.entity, 1, &tp9950->pad);
++	if (ret) {
++		dev_err_probe(tp9950->dev, ret, "failed to init entity pads\n");
++		goto err_handler_free;
++	}
++
++	tp9950->sd.state_lock = tp9950->handler.lock;
++	ret = v4l2_subdev_init_finalize(&tp9950->sd);
++	if (ret) {
++		dev_err_probe(tp9950->dev, ret, "subdev init error\n");
++		goto err_media_entity;
++	}
++
++	ret = devm_pm_runtime_get_noresume(tp9950->dev);
++	if (ret)
++		goto err_subdev_cleanup;
++
++	ret = devm_pm_runtime_set_active_enabled(tp9950->dev);
++	if (ret)
++		goto err_subdev_cleanup;
++
++	ret = v4l2_async_register_subdev(&tp9950->sd);
++	if (ret) {
++		dev_err_probe(tp9950->dev, ret,
++			      "failed to register the sub-device\n");
++		goto err_subdev_cleanup;
++	}
++
++	return 0;
++
++err_subdev_cleanup:
++	v4l2_subdev_cleanup(&tp9950->sd);
++err_media_entity:
++	media_entity_cleanup(&tp9950->sd.entity);
++err_handler_free:
++	v4l2_ctrl_handler_free(&tp9950->handler);
++err_power_off:
++	tp9950_power_off(tp9950->dev);
++
++	return ret;
++}
++
++static void tp9950_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct tp9950 *tp9950 = to_tp9950(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(&tp9950->handler);
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(tp9950_pm_ops, tp9950_power_off,
++				 tp9950_power_on, NULL);
++
++static const struct of_device_id tp9950_of_match[] = {
++	{ .compatible = "techpoint,tp9950" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, tp9950_of_match);
++
++static struct i2c_driver tp9950_driver = {
++	.driver = {
++		.name = "tp9950",
++		.pm = pm_ptr(&tp9950_pm_ops),
++		.of_match_table = tp9950_of_match,
++	},
++	.probe = tp9950_probe,
++	.remove = tp9950_remove,
++};
++module_i2c_driver(tp9950_driver);
++
++MODULE_DESCRIPTION("Techpoint TP9950 HD analog video decoder driver");
++MODULE_AUTHOR("Rok Markovic <rok@kanardia.eu>");
++MODULE_LICENSE("GPL");

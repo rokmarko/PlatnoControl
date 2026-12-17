@@ -1,0 +1,43 @@
+#!/bin/bash -e
+
+#####################################################################
+# INITIAL CONFIG
+#####################################################################
+
+OURPWD=$PWD
+FAST=""
+BASE=$OURPWD/root.a20
+
+BB_TRANS="olimex/minroot/buildroot-lime2-fixed/buildroot-2022.02.8"
+
+. ./common.sh
+
+rm -rf transition/root
+mkdir transition/root/
+
+echo "Extracting"
+tar -C transition/root  -xf $BB_TRANS/output/images/rootfs.tar
+
+echo "Extracting SDK"
+if ! [ -f transition/arm-buildroot-linux-gnueabihf_sdk-buildroot/relocate-sdk.sh ]; then
+   tar -C transition/ -xf $BB_TRANS//output/images/arm-buildroot-linux-gnueabihf_sdk-buildroot.tar.gz
+   transition/arm-buildroot-linux-gnueabihf_sdk-buildroot/relocate-sdk.sh
+fi
+
+echo "Building Log transition"
+source transition/arm-buildroot-linux-gnueabihf_sdk-buildroot/environment-setup
+arm-buildroot-linux-gnueabihf-g++ transition/log/log.cpp -o transition/root/root/log
+
+echo "Patching"
+cp -av transition/patch/* transition/root
+
+echo "Image for v4.1"
+#cp -v  HW_A20_/IMAGE_/* transition/root/root
+cp -v olimex/boot/u-boot-sunxi-with-spl.bin transition/root/root
+cp -v olimex/boot/u-boot-default.env transition/root/root
+
+echo "Creating tarball"
+tar -cjf transit.tar.bz2 -C transition/root .
+
+exit
+

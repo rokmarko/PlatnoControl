@@ -1,0 +1,12 @@
+ctrl_interface=/var/run/wpa_supplicant
+update_config=1
+
+network={
+        ssid="mp-coworking"
+        psk="to123je456novo789geslo2016"
+}
+
+network={
+        ssid="KanardiaS"
+        psk="supercubasus"
+}

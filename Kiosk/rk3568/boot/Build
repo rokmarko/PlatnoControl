@@ -1,0 +1,39 @@
+#!/bin/bash -e
+
+. ../../host.a20/environment-setup
+
+#mkimage -A arm -T script -O linux -d uboot-aetos.src boot.scr.a
+#mkimage -A arm -T script -O linux -d uboot-nesis.src boot.scr.n
+
+#sudo dd if=u-boot-sunxi-with-spl.bin of=/dev/sdc bs=1024 seek=8
+
+#fex2bin nesis.fex nesis384.bin
+#fex2bin aetos.fex aetos170.bin
+
+convert Kanardia.png -depth 8 -compress RLE -type palette BMP3:Kanardia.bmp
+
+# Build module
+make -C ../../../Public/kernel/a20
+cp -v ../../../Public/kernel/a20/sunxi_kan.ko .
+
+make -C ../sunxi-tv-decoder/sun7i_tvd
+#cp -v ../../../Public/kernel/a20/sunxi_kan.ko .
+make -C ../sunxi-tv-decoder/sun7i_tvd INSTALL_MOD_PATH=$(pwd)/../../root.a20/ install
+
+cp -v ../../patch/nesis.a20/etc/fw_env.config* .
+
+# Generate initramfs
+${KERNELDIR}/usr/gen_init_cpio filelist | lzop -9 -f -o "initramfs.cpio.lzo"
+
+rm -f ../buildroot-kanardia/dts/*.dtb
+make -C ../buildroot-kanardia/dts all
+cp -v ../buildroot-kanardia/dts/*.dtb .
+
+# This will create FIT image
+/usr/bin/mkimage -f image.its image.itb
+
+#cp /home/rok/Head/Builder/boot/a20/Kanardia.bmp "${BINARIES_DIR}"
+
+# First remove old image
+#rm -f boot.image
+mksquashfs image.itb Kanardia.bmp boot.image -noD -noI -noappend

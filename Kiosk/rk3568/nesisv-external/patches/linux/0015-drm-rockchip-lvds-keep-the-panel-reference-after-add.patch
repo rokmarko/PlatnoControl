@@ -1,0 +1,63 @@
+From eb0edb4f9c0ba8dc6ffe16fbcbf12bd1beddb5a2 Mon Sep 17 00:00:00 2001
+From: Rok Markovic <rok@kanardia.eu>
+Date: Thu, 19 Nov 2026 10:02:46 +0100
+Subject: [PATCH] drm/rockchip: lvds: keep the panel reference after adding the
+ bridge
+
+Since drm_of_find_panel_or_bridge() returns a counted panel reference,
+rockchip_lvds_bind() drops it right after drm_panel_bridge_add_typed()
+and clears lvds->panel, on the assumption that the panel bridge now
+drives the panel.
+
+It does not: the driver overwrites the panel bridge's funcs with
+rockchip_lvds_bridge_funcs, which has no enable hooks, so the panel is
+prepared and enabled only by the encoder helpers through lvds->panel,
+and rockchip_lvds_bridge_get_modes() reads its modes from lvds->panel as
+well. With the pointer cleared, the connector reports no modes, the
+client falls back to 1024x768, and the panel and its backlight are never
+switched on - a black screen on every board using this driver with a
+panel.
+
+Keep the reference in lvds->panel and drop it in unbind; the bind error
+path already puts it.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/gpu/drm/rockchip/rockchip_lvds.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/rockchip/rockchip_lvds.c b/drivers/gpu/drm/rockchip/rockchip_lvds.c
+index 505c6c5..0bce85d 100644
+--- a/drivers/gpu/drm/rockchip/rockchip_lvds.c
++++ b/drivers/gpu/drm/rockchip/rockchip_lvds.c
+@@ -609,9 +609,13 @@ static int rockchip_lvds_bind(struct device *dev, struct device *master,
+ 	drm_encoder_helper_add(encoder, lvds->soc_data->helper_funcs);
+ 
+ 	if (lvds->panel) {
++		/*
++		 * Keep the panel reference: the bridge funcs are replaced with
++		 * rockchip_lvds_bridge_funcs below, so the panel is prepared,
++		 * enabled and queried for modes through lvds->panel, not by the
++		 * panel bridge. It is dropped in unbind or on error.
++		 */
+ 		lvds->bridge = drm_panel_bridge_add_typed(lvds->panel, DRM_MODE_CONNECTOR_LVDS);
+-		drm_panel_put(lvds->panel);
+-		lvds->panel = NULL;
+ 		if (IS_ERR(lvds->bridge)) {
+ 			ret = PTR_ERR(lvds->bridge);
+ 			goto err_free_encoder;
+@@ -666,6 +670,11 @@ static void rockchip_lvds_unbind(struct device *dev, struct device *master,
+ 	encoder_funcs = lvds->soc_data->helper_funcs;
+ 	encoder_funcs->disable(&lvds->encoder.encoder);
+ 	pm_runtime_disable(dev);
++
++	if (lvds->panel) {
++		drm_panel_put(lvds->panel);
++		lvds->panel = NULL;
++	}
+ }
+ 
+ static const struct component_ops rockchip_lvds_component_ops = {
+-- 
+2.43.0
+

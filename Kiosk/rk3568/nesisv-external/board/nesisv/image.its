@@ -1,0 +1,76 @@
+/dts-v1/;
+
+/*
+ * image.its - FIT image description for Nesis V (RK3568).
+ *
+ * Built into image.itb by board/nesisv/post-image.sh, which runs mkimage from
+ * BINARIES_DIR so the /incbin/ paths below resolve against the images the
+ * Buildroot run just produced. image.itb is written raw to the kernel partitions
+ * p1/p2, and BuildSys.rk/GlobalBuild.rk ship it as HW_RK_/IMAGE_/boot.bin.
+ *
+ * Same shape as the sunxi product's boot/image.its, with two differences:
+ * arch is arm64, and there is no ramdisk - Nesis V mounts an ext4 rootfs
+ * directly from the root= argument that build_bootargs sets, rather than
+ * going through a LinBoot initramfs.
+ *
+ * Configuration names are "${model}-${size}-${hwver}", which is what
+ * boot-normal passes to bootm after the '#'. Adding a hardware revision or a
+ * second panel size means adding a .dtb image node and a matching
+ * configuration node here - the environment needs no change, only the per-unit
+ * model/size/hwver values.
+ */
+
+/ {
+    description = "U-Boot fitImage for Kanardia Nesis V";
+    #address-cells = <1>;
+
+    images {
+        kernel-1 {
+            description = "Linux kernel";
+            data = /incbin/("./Image");
+            type = "kernel";
+            arch = "arm64";
+            os = "linux";
+            /*
+             * Only tells U-Boot what the data already is: mkimage does not
+             * compress. Stored raw on purpose: eMMC reads run at 156 MB/s,
+             * while lz4 in U-Boot takes about 500 ms for this kernel.
+             */
+            compression = "none";
+            /*
+             * 2 MiB-aligned: this Image has text_offset 0, and booti_setup()
+             * moves it up to the next 2 MiB boundary otherwise, which costs
+             * a full memmove of the kernel. Clear of loadaddr (0x0a000000),
+             * where the .itb itself is loaded.
+             */
+            load = <0x02200000>;
+            entry = <0x02200000>;
+            hash {
+                algo = "sha1";
+            };
+        };
+        NesisV-10.1-5.0.dtb {
+            description = "Flattened Device Tree blob";
+            data = /incbin/("./nesis-v.dtb");
+            type = "flat_dt";
+            arch = "arm64";
+            compression = "none";
+            load = <0x08000000>;
+            hash {
+                algo = "crc32";
+            };
+        };
+    };
+
+    configurations {
+        default = "NesisV-10.1-5.0";
+        NesisV-10.1-5.0 {
+            description = "Linux for Nesis V 10.1in";
+            kernel = "kernel-1";
+            fdt = "NesisV-10.1-5.0.dtb";
+            hash {
+                algo = "crc32";
+            };
+        };
+    };
+};

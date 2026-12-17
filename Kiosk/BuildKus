@@ -1,0 +1,64 @@
+#!/bin/bash -e
+
+#####################################################################
+# INITIAL CONFIG
+#####################################################################
+
+. common.sh
+
+OURPWD=$PWD
+FAST=""
+
+BASE=$OURPWD/nesis
+
+unset PERL_MM_OPT
+
+for i in $(seq $#); do
+	ARG=${!i}
+	if [ "X$ARG" = "Xfast" ]; then
+		FAST=fast
+	fi
+
+	if [ "X$ARG" == "Xupload" ]; then
+		read -s -p "Upload password: " UPLOAD_PASS
+	fi
+
+	if [ "X$ARG" == "Xnesis" ]; then
+		SKIP_ZEUS=true
+	fi
+done
+
+#####################################################################
+# test environment
+#####################################################################
+check_bunub
+
+
+###############################################################################
+# Build nesis kus file
+###############################################################################
+cd $OURPWD
+
+# small cleanup
+find nesis/ | grep ".*~" | xargs rm -f
+find nesis/ -type d | grep "\.svn" | xargs rm -rf
+
+if ! [ $SKIP_NESIS ]; then
+	cd nesis
+	VERSION="2.9"
+	SUBVERSION=$(cat ../nesis.ver)
+	if [ $UPLOAD_PASS ]; then
+		SUBVERSION=$(( $SUBVERSION + 1 ))
+		echo $SUBVERSION > ../nesis.ver
+	fi
+
+	# make the version string acessible to Application
+	echo Nesis-$VERSION.$SUBVERSION > etc/kus_version
+	Bunub -v $VERSION -l $(find .) -s ../special.list -o ../Nesis-$VERSION.$SUBVERSION.kus
+	cd ..
+
+	if [ $UPLOAD_PASS ]; then
+		ncftpput -u rok -p $UPLOAD_PASS nesis2.kanardia.eu NesisUpdate Nesis-$VERSION.$SUBVERSION.kus
+	fi
+fi
+
