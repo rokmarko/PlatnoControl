@@ -15,7 +15,10 @@
   #dot.ok { background: #16a34a; }
   #dot.noscreen { background: #d97706; }
   #msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+         padding: 16px; box-sizing: border-box; text-align: center; line-height: 1.4;
          color: #888; font: 14px sans-serif; z-index: 1; }
+  /* A problem is shown over the (dimmed) last picture too, not only on an empty stage. */
+  #msg.problem { color: #fff; background: rgba(0,0,0,.55); font-size: 16px; }
   .stale #frame { opacity: .45; }
 </style>
 </head>
@@ -39,6 +42,7 @@
 
     var BACKOFF_MIN_MS = 500, BACKOFF_MAX_MS = 2000;   // relay restarts are picked up within ~2 s
     var ws = null, ready = false, screenUp = false, backoff = BACKOFF_MIN_MS;
+    var relayFailed = false, refused = '';  // a connect attempt failed / the relay sent an error
     var lastRx = 0, size = { w: 1920, h: 1080 };
     var css = null, dom = null, scroll = null, pageUrl = 'about:blank';
 
@@ -131,13 +135,31 @@
 
     function escAttr(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
 
+    var MSG = {
+        connecting: 'Povezujem z relejem …',
+        noRelay: 'Ni povezave z relejem. Poskusi ponovno zagnati računalnik.',
+        refused: {
+            'bad token': 'Relej je zavrnil povezavo: napačen žeton. Preveri nastavitve v aplikaciji.',
+            'origin not allowed': 'Relej je zavrnil povezavo: stran ni odprta z naslova releja.',
+            other: 'Relej je zavrnil povezavo.'
+        },
+        noScreen: 'Ni povezave s screen.php. Preveri, ali je screen.php odprt na računalniku, ali ga osveži.',
+        waiting: 'Čakam na sliko …'
+    };
+
     function showStatus() {
         var connected = ready && ws && ws.readyState === 1;
+        var text, problem = true;
+        if (refused) text = MSG.refused[refused] || MSG.refused.other;
+        else if (!connected) { text = relayFailed ? MSG.noRelay : MSG.connecting; problem = relayFailed; }
+        else if (!screenUp) text = MSG.noScreen;
+        else { text = MSG.waiting; problem = false; }
         dot.className = connected ? (screenUp ? 'ok' : 'noscreen') : '';
-        dot.title = connected ? (screenUp ? 'Povezano' : 'Platno ni povezano') : 'Ni povezave';
+        dot.title = connected && screenUp ? 'Povezano' : text;
         document.body.classList.toggle('stale', !(connected && screenUp));
-        msgEl.style.display = dom ? 'none' : 'flex';
-        msgEl.textContent = !connected ? 'Povezujem …' : (screenUp ? 'Čakam na sliko …' : 'Platno ni povezano');
+        msgEl.className = problem ? 'problem' : '';
+        msgEl.style.display = (problem || !dom) ? 'flex' : 'none';
+        msgEl.textContent = text;
         if (window.PlatnoLan && window.PlatnoLan.setConnected) {
             try { window.PlatnoLan.setConnected(!!(connected && screenUp)); } catch (e) { /* bridge gone */ }
         }
@@ -148,6 +170,7 @@
         switch (m.type) {
             case 'status':
                 screenUp = !!m.screen;
+                refused = '';                 // the relay accepted us
                 break;
             case 'css':
                 css = m;
@@ -166,6 +189,7 @@
                 return;                       // nothing else changes: skip the status refresh
             case 'error':
                 console.warn('[mirror] relay refused:', m.reason);
+                refused = String(m.reason || 'neznan razlog');
                 break;
         }
         showStatus();
@@ -179,6 +203,7 @@
             lastRx = Date.now();
             ws.send(JSON.stringify({ type: 'hello', role: 'phone', token: TOKEN }));
             ready = true;
+            relayFailed = false;
             showStatus();
         };
         ws.onmessage = function (ev) {
@@ -186,7 +211,10 @@
             var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
             if (m && typeof m === 'object') onMessage(m);
         };
-        ws.onclose = function () { ws = null; ready = false; screenUp = false; showStatus(); retry(); };
+        ws.onclose = function () {
+            ws = null; ready = false; screenUp = false; relayFailed = true;
+            showStatus(); retry();
+        };
         ws.onerror = function () { /* onclose follows */ };
     }
 
