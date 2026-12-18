@@ -1,0 +1,22 @@
+AP6256 (Ampak) WiFi + Bluetooth module on the MYIR MYD-LR3568 dev board
+=======================================================================
+
+Chip: Broadcom/Cypress BCM43456 rev C5. SDIO ID 02d0:a9bf, reported by the
+vendor driver as "chip:0x4345 rev:0x9". Mainline brcmfmac calls it 43456
+and requests brcm/brcmfmac43456-sdio.{bin,txt}. Bluetooth sits on uart8 and
+btbcm requests brcm/BCM4345C5.hcd.
+
+There is no 43456 firmware in linux-firmware, so these files come from the
+MYIR vendor image (Buildroot, kernel 5.10.198, rkwifibt), copied off the
+board from /vendor/etc/firmware on 2026-12-18 and renamed:
+
+  fw_bcm43456c5_ag.bin -> brcmfmac43456-sdio.bin  7.45.96.27 (2018-09-07)
+      sha256 65183113c24d45b3e7d897016dbf27a0ead6b1da0f52bbe231c8c94dc808db69
+  nvram_ap6256.txt     -> brcmfmac43456-sdio.txt  AP6256_NVRAM_V1.2_09202018
+      sha256 7c2d9f186371e4863b96ce372d4e885299358dde84063d97f268dccb856cb49e
+  BCM4345C5.hcd        -> BCM4345C5.hcd
+      sha256 37d259a4198e8aa073e94258465ba993554316353b8f049e6f6f72ec3ae87da4
+
+The vendor ships no CLM blob for this chip either. brcmfmac logs that
+brcmfmac43456-sdio.clm_blob is missing and runs on the firmware's built-in
+regulatory table.

@@ -1,3 +1,0 @@
-menu "Nesis V options"
-    # source "$BR2_EXTERNAL_NESISV_PATH/package/my-app/Config.in"
-endmenu

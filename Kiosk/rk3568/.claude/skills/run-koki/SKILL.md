@@ -1,0 +1,178 @@
+---
+name: run-koki
+description: Build, flash and drive the KoKi (Koseze Kiosk) RK3568 firmware on the MYIR MYD-LR3568 dev board - compile the device tree, run the Buildroot build, write the image to the board's eMMC, push files to the board, run shell commands on the real hardware over its serial console, screenshot the HDMI output, or boot the image in QEMU when no board is attached. Use for "build koki", "rebuild the kernel", "recompile the DTS", "flash the eMMC", "deploy to the board", "does it boot", "what does dmesg say on the device".
+---
+
+# Run KoKi
+
+KoKi (Koseze Kiosk) runs on a **MYIR MYD-LR3568** dev board: a MYC-LR3568 SOM
+(Rockchip RK3568, 2 GB RAM, 14.6 GiB eMMC) on MYIR's carrier. This project is
+a **Buildroot BSP**. It produces `images/emmc.img` / `sdcard.img`: U-Boot + ATF,
+a mainline Linux 7.3.6 kernel with a small patch series, `rk3568-koki.dtb` and a
+Buildroot rootfs.
+
+Everything goes through [`driver.sh`](driver.sh), which resolves paths from the
+project root (the directory holding `koki-external/`), so it works from any cwd.
+
+```bash
+D=./.claude/skills/run-koki/driver.sh
+$D            # subcommand list
+$D status     # what is built, and how stale
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `koki-external/` | BR2_EXTERNAL tree (name `KOKI`), `configs/koki_defconfig` |
+| `koki-external/board/koki/dts/rockchip/my3568.dtsi` | SOM only: PMIC, CPU buck, eMMC, debug UART |
+| `koki-external/board/koki/dts/rockchip/rk3568-koki.dts` | carrier board: HDMI, 2x GbE, SD, USB, AP6256, LEDs |
+| `koki-external/board/koki/uboot-dts/` | U-Boot control DT (boot-only subset) |
+| `koki-external/board/koki/u-boot-default.env` | A/B slot boot logic |
+| `output-nesisv/` | **current build dir** (pre-rename name, kept for now). `driver.sh` uses `output-koki/` once that exists, else this one. `OUTPUT_DIR=` overrides. |
+
+## Board facts (verified on the hardware)
+
+| | |
+|---|---|
+| Console | UART2 through the on-board CH342 USB serial, host side **`/dev/ttyACM0`**. KoKi runs the whole chain (stock DDR blob, SPL, U-Boot, kernel) at **1500000** 8N1. MYIR's vendor image uses 115200. A 115200 DDR blob made with ddrbin_tool was tried on 2026-12-18: the board still printed the DDR/SPL output at 1500000 and then stopped in SPL, so it was dropped. `KOKI_PORT` overrides the port. |
+| Ethernet | gmac0 (fe2a0000) and gmac1 (fe010000), both RGMII to a **Motorcomm YT8531S** (id 0x4f51e91a) at MDIO address 0. Delays come from the MAC (tx/rx_delay), as in MYIR's DT. Needs `CONFIG_MOTORCOMM_PHY`. Both ports run DHCP. |
+| WiFi/BT | **AP6256** module = Broadcom **BCM43456** rev C5 (SDIO 02d0:a9bf, "chip 0x4345 rev 9"). WiFi on sdmmc2, BT on uart8 (`brcm,bcm4345c5`). Firmware is not in linux-firmware; it comes from MYIR's image, see `rootfs-overlay/lib/firmware/brcm/AP6256.PROVENANCE.txt`. |
+| Display | HDMI only (vp0, DCLK_VOP0 from HPLL). |
+| CPU | capped at 1416 MHz: industrial RK3568 grade, MYIR's OPP table agrees. |
+| eMMC | 14.6 GiB (`mmcblk0`). SD is `mmcblk1`, WiFi SDIO is mmc2. |
+
+## Build
+
+```bash
+$D dtb              # cpp + dtc straight from the external tree, ~1 s. Writes /tmp/koki-driver/rk3568-koki.dtb
+CTX=4 $D fdt hdmi   # grep the compiled DTB
+$D kernel           # linux-rebuild + plain make (repacks images)
+$D image            # plain full make
+$D kernel-repatch   # after editing koki-external/patches/linux/*
+```
+
+After changing `koki-external/linux.config` or anything U-Boot related, Buildroot
+does not notice on its own:
+
+```bash
+make -C output-nesisv linux-reconfigure uboot-reconfigure && make -C output-nesisv -j$(nproc)
+```
+
+Defconfig changes go the other way round: edit `koki_defconfig`, then
+`make -C buildroot-2026.11 BR2_EXTERNAL=$PWD/koki-external O=$PWD/output-nesisv koki_defconfig`.
+Do not use `make savedefconfig` (it drops `BR2_GLOBAL_PATCH_DIR`). `$D config-check`
+reports drift.
+
+From a clean checkout: `./prepare_buildroot_koki.sh` fetches Buildroot and rkbin
+and configures `output-koki/`.
+
+## Boot flow and partitions
+
+`genimage.cfg` describes one GPT for both SD and eMMC: p1/p2 raw FIT (A/B kernel),
+p3 ext4 backup root with its own `/boot/image.itb`, p4/p5 SquashFS A/B roots
+(written by BuildSys/GlobalBuild, **empty** in a fresh image), p6..p10 data.
+
+U-Boot (`u-boot-default.env`) boots slot `boot-active` only if its root
+partition starts with the SquashFS magic (`boot-root-ok`) and its FIT loads.
+Otherwise it falls back to `boot-backup`: the FIT from p3's `/boot` with
+`root=/dev/mmcblk0p3 rw`. **A freshly flashed board therefore runs from p3.**
+
+## Flash the eMMC
+
+**Never write the eMMC from a Linux that has it mounted**, not even read-only.
+On 2026-12-18 the first attempt wrote it from MYIR's vendor image after
+`sysrq u`: the vendor kernel still flushed its rootfs superblock buffer over the
+new image (one 4 KiB block, at the old p6 start), and it did so again after
+every fsync. Write the eMMC from KoKi booted off the SD card.
+
+Boot order: the RK3568 bootrom tries the **eMMC before the SD card**. A board
+whose eMMC loader is broken has to be forced to boot from SD by hand.
+
+**First flash, or the eMMC holds something else**: write the whole image, so
+the gaps (U-Boot env at 0xc00000/0xe00000, the empty partitions) hold zeroes.
+Run on KoKi booted from SD, with `python3 -m http.server` serving `images/`:
+
+```sh
+wget -q -O - http://<host>:<port>/emmc.img.gz | gunzip -c | dd of=/dev/mmcblk0 bs=4M
+sync; echo 3 > /proc/sys/vm/drop_caches
+head -c $(stat -c %s emmc.img) /dev/mmcblk0 | sha256sum   # compare with the host's sha256 of emmc.img
+sgdisk -e /dev/mmcblk0      # backup GPT to the real end (image 14248 MiB, eMMC 14930 MiB)
+```
+
+About 6 minutes for the write at ~35 MiB/s, plus 5 for the read-back.
+
+**Re-flash over an existing KoKi layout**: use the block map, which writes only
+the ~385 MiB that hold data: `bmap-writer` is in the image, and
+`images/emmc.img.bmap` is produced by `post-image.sh`.
+
+The vendor eMMC's first 16 MiB (loader area) and partition table were saved
+before the first flash; there is no vendor image backup beyond that.
+
+There is no `rkdeveloptool` on this host. A board with a broken eMMC loader can
+also be recovered by booting from SD and rewriting the eMMC as above.
+
+## Talking to the board
+
+```bash
+$D dev 'uname -a' 'ip -br addr'     # run commands over the console
+$D watch 20                          # tail the console for N seconds
+$D reboot                            # reboot, wait for "koki login: "
+$D screenshot /tmp/hdmi.png          # /dev/fb0 as PNG (needs a network path to this host)
+$D push LOCAL REMOTE                 # copy one file, sha256-checked
+```
+
+`dev` prints one block per command:
+
+```
+### CMD: uname -v
+#1 SMP PREEMPT ...
+### RC: 0
+```
+
+Root has an empty password, so login is automatic. One reader per tty: close
+minicom/picocom first.
+
+`push`, `screenshot` and `deploy-modules` have the board pull from an HTTP
+server or push into a socket this script opens on an ephemeral port; the
+board's address is its first global IPv4 address. `deploy` is disabled (it
+predates the p4/p5 SquashFS slots).
+
+## QEMU (no board)
+
+```bash
+$D boot                       # boot Image + rootfs.ext4 under qemu -M virt to a login
+$D sh 'uname -r' 'zcat /proc/config.gz | grep MOTORCOMM'
+```
+
+QEMU has no RK3568 model, so the DTB is not used. It proves the kernel boots
+and the rootfs runs. Runs in Docker (`koki-qemu:latest`, built on first use).
+
+## Gotchas
+
+- **LDO4 (`vccio_acodec`) must stay on.** It also powers the VCCIO1 domain,
+  where GPIO1_A4 is the gmac1 PHY reset. Switched off, gmac1 reports
+  "MDIO device at address 0 is missing". It is always-on in `my3568.dtsi`.
+- **Interface names are eth0/eth1/wlan0** because
+  `rootfs-overlay/etc/udev/rules.d/80-net-name-slot.rules -> /dev/null` masks
+  eudev's predictable names (`enx<mac>`), which `/etc/network/interfaces` would
+  not match. eth0 = gmac1 (fe010000), eth1 = gmac0 (fe2a0000).
+- **No ARMv8 Crypto Extension SHA in U-Boot.** With `CONFIG_ARMV8_CE_SHA256`
+  (inherited from the Nesis config) SPL stopped silently on this board right
+  after `## Checking hash(es) for Image atf-1 ... sha256`. It is off in
+  `board/koki/uboot.config`, so U-Boot uses its generic C SHA. Keep it off.
+- **Orphan kernel modules.** `modules_install` only adds files. After flipping
+  an option from `=m` to `=y`, run `$D modcheck`.
+- **Overlay files never go away by themselves.** Removing a file from
+  `rootfs-overlay/` leaves the copy in `output-*/target/`; delete it there too.
+- **`images/rootfs.ext4` is a symlink to `rootfs.ext2`.**
+- **No `timeout(1)` on the board** (busybox built without it).
+- **debugfs is not mounted**: `mount -t debugfs none /sys/kernel/debug`.
+- **fw_printenv on the backup root**: `/etc/fw_env.config` links to
+  `/tmp/fw_env.config`, which the application layer generates; on p3 it does
+  not exist unless written by hand.
+- `koki-external/README.md` still describes the Nesis V product this tree came
+  from. Trust the defconfig and this file.
+- The kernel patch series still carries Nesis-specific patches (TP9950, LVDS,
+  rkcif, PCF2131). They are inert on this board because nothing in the DT uses
+  them.

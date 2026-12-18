@@ -1,6 +1,0 @@
-# Start/stop the WiFi station (wpa_supplicant + udhcpc) when a wireless
-# interface (wlanX, brcmfmac on Nesis V) appears or goes away. Matched on
-# DEVTYPE rather than the name, so it survives predictable-name renaming;
-# %k is the final interface name.
-ACTION=="add",    SUBSYSTEM=="net", ENV{DEVTYPE}=="wlan", RUN+="/usr/sbin/wifi-hotplug add %k"
-ACTION=="remove", SUBSYSTEM=="net", ENV{DEVTYPE}=="wlan", RUN+="/usr/sbin/wifi-hotplug remove %k"

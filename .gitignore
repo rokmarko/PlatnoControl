@@ -9,3 +9,8 @@ venv/
 keystore.properties
 *.jks
 *.keystore
+buildroot-*/
+output-*/
+rkbin/
+buildroot-*.tar.gz
+Kiosk/rk3568/factory/

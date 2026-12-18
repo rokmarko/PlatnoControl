@@ -1,0 +1,72 @@
+/dts-v1/;
+
+/*
+ * image.its - FIT image description for KoKi (Koseze Kiosk, MYD-LR3568).
+ *
+ * Built into image.itb by board/koki/post-build.sh, which runs mkimage from
+ * BINARIES_DIR so the /incbin/ paths below resolve against the images the
+ * Buildroot run just produced. image.itb is written raw to the kernel
+ * partitions p1/p2 and copied to /boot of the ext4 backup root (p3).
+ *
+ * No ramdisk: the root comes straight from the root= argument that
+ * build_bootargs / build_bootargs_backup set in u-boot-default.env.
+ *
+ * Configuration names are "${model}-${hwver}", which is what the environment
+ * passes to bootm after the '#'. A new hardware revision means a new .dtb
+ * image node and a matching configuration here, plus hwver in the env.
+ */
+
+/ {
+    description = "U-Boot fitImage for KoKi - Koseze Kiosk";
+    #address-cells = <1>;
+
+    images {
+        kernel-1 {
+            description = "Linux kernel";
+            data = /incbin/("./Image");
+            type = "kernel";
+            arch = "arm64";
+            os = "linux";
+            /*
+             * Only tells U-Boot what the data already is: mkimage does not
+             * compress. Stored raw on purpose: eMMC reads run at 156 MB/s,
+             * while lz4 in U-Boot takes about 500 ms for this kernel.
+             */
+            compression = "none";
+            /*
+             * 2 MiB-aligned: this Image has text_offset 0, and booti_setup()
+             * moves it up to the next 2 MiB boundary otherwise, which costs
+             * a full memmove of the kernel. Clear of loadaddr (0x0a000000),
+             * where the .itb itself is loaded.
+             */
+            load = <0x02200000>;
+            entry = <0x02200000>;
+            hash {
+                algo = "sha1";
+            };
+        };
+        KoKi-1.0.dtb {
+            description = "Flattened Device Tree blob";
+            data = /incbin/("./rk3568-koki.dtb");
+            type = "flat_dt";
+            arch = "arm64";
+            compression = "none";
+            load = <0x08000000>;
+            hash {
+                algo = "crc32";
+            };
+        };
+    };
+
+    configurations {
+        default = "KoKi-1.0";
+        KoKi-1.0 {
+            description = "Linux for KoKi on MYD-LR3568";
+            kernel = "kernel-1";
+            fdt = "KoKi-1.0.dtb";
+            hash {
+                algo = "crc32";
+            };
+        };
+    };
+};

@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Copyright (c) 2026 Kanardia
+ *
+ * U-Boot additions to rk3568-koki.dts. Picked up automatically by name
+ * (scripts/Makefile.lib, u_boot_dtsi_options) and replaces the generic
+ * rk3568-u-boot.dtsi, so that one is included here explicitly.
+ */
+
+#include "rk3568-u-boot.dtsi"
+
+/*
+ * eMMC in HS200 (8-bit, 200 MHz, SDR, tuned) from SPL on: SPL reads
+ * u-boot.itb through it and U-Boot proper the kernel FIT, which is where
+ * most of the boot-time eMMC traffic is. Needs CONFIG_SPL_MMC_HS200_SUPPORT
+ * and CONFIG_MMC_HS200_SUPPORT.
+ */
+&sdhci {
+	cap-mmc-highspeed;
+	mmc-hs200-1_8v;
+};
+
+/*
+ * Pinctrl is for SPL only. U-Boot proper would otherwise bind it before
+ * relocation, walking its 493 nodes with the D-cache off: 650 ms, against 4 ms
+ * for the same work after relocation. SPL has muxed the UART by then, and
+ * device_probe() carries on when the pinctrl lookup fails. pre-ram alone keeps
+ * these nodes in the SPL tree and out of the pre-relocation scan.
+ */
+&pcfg_pull_none {
+	/delete-property/ bootph-all;
+	bootph-pre-ram;
+};
+
+&pcfg_pull_up {
+	/delete-property/ bootph-all;
+	bootph-pre-ram;
+};
+
+&pinctrl {
+	/delete-property/ bootph-all;
+	bootph-pre-ram;
+};
+
+&uart2m0_xfer {
+	/delete-property/ bootph-all;
+	bootph-pre-ram;
+};
+
+&emmc_bus8 {
+	/delete-property/ bootph-some-ram;
+};
+
+&emmc_clk {
+	/delete-property/ bootph-some-ram;
+};
+
+&emmc_cmd {
+	/delete-property/ bootph-some-ram;
+};
+
+&emmc_datastrobe {
+	/delete-property/ bootph-some-ram;
+};
+
+&emmc_rstnout {
+	/delete-property/ bootph-some-ram;
+};
+
+&fspi_pins {
+	/delete-property/ bootph-some-ram;
+};
+
+&pcfg_pull_none_smt {
+	/delete-property/ bootph-some-ram;
+};
+
+&pcfg_pull_up_drv_level_2 {
+	/delete-property/ bootph-some-ram;
+};
+
+&sdmmc0_bus4 {
+	/delete-property/ bootph-some-ram;
+};
+
+&sdmmc0_clk {
+	/delete-property/ bootph-some-ram;
+};
+
+&sdmmc0_cmd {
+	/delete-property/ bootph-some-ram;
+};
+
+&sdmmc0_det {
+	/delete-property/ bootph-some-ram;
+};
+
+&sdmmc0_pwren {
+	/delete-property/ bootph-some-ram;
+};

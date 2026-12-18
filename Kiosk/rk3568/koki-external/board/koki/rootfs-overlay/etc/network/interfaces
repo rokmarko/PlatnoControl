@@ -1,0 +1,12 @@
+auto lo
+iface lo inet loopback
+
+# Both GMACs on DHCP. -b backgrounds udhcpc when no lease arrives at once, so
+# a port with no cable does not hold up boot.
+auto eth0
+iface eth0 inet dhcp
+    udhcpc_opts -b
+
+auto eth1
+iface eth1 inet dhcp
+    udhcpc_opts -b
