@@ -157,6 +157,10 @@ and the rootfs runs. Runs in Docker (`koki-qemu:latest`, built on first use).
   `rootfs-overlay/etc/udev/rules.d/80-net-name-slot.rules -> /dev/null` masks
   eudev's predictable names (`enx<mac>`), which `/etc/network/interfaces` would
   not match. eth0 = gmac1 (fe010000), eth1 = gmac0 (fe2a0000).
+- **WiFi SDIO (sdmmc2) is capped at 50 MHz.** In SDR104 at 150 MHz (MYIR's
+  setting) mainline brcmfmac failed when wpa_supplicant woke the chip:
+  `brcmf_sdio_bus_sleep ... -84`, then -110 and "halting operation". At
+  50 MHz high-speed, scans work with no errors.
 - **No ARMv8 Crypto Extension SHA in U-Boot.** With `CONFIG_ARMV8_CE_SHA256`
   (inherited from the Nesis config) SPL stopped silently on this board right
   after `## Checking hash(es) for Image atf-1 ... sha256`. It is off in

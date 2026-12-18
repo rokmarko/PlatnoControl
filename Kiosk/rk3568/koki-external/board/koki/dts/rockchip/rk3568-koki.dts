@@ -309,6 +309,12 @@
 
 /* ---- AP6256 (BCM43456): WiFi on sdmmc2, Bluetooth on uart8 -------------- */
 
+/*
+ * 50 MHz high-speed, not SDR104 at 150 MHz as in MYIR's DT. With mainline
+ * brcmfmac at 150 MHz the bus failed as soon as wpa_supplicant woke the chip:
+ * "brcmf_sdio_bus_sleep: error while changing bus sleep state -84" (CRC),
+ * then -110 timeouts and "failed backplane access over SDIO, halting".
+ */
 &sdmmc2 {
 	#address-cells = <1>;
 	#size-cells = <0>;
@@ -316,11 +322,11 @@
 	cap-sd-highspeed;
 	cap-sdio-irq;
 	keep-power-in-suspend;
+	max-frequency = <50000000>;
 	mmc-pwrseq = <&sdio_pwrseq>;
 	non-removable;
 	pinctrl-names = "default";
 	pinctrl-0 = <&sdmmc2m0_bus4 &sdmmc2m0_cmd &sdmmc2m0_clk>;
-	sd-uhs-sdr104;
 	vmmc-supply = <&vcc3v3_sys>;
 	vqmmc-supply = <&vcc_1v8>;
 	status = "okay";
