@@ -17,10 +17,12 @@
 # ...and against the REAL board on /dev/ttyACM0 (UART2 via the on-board CH342, 1500000 8N1):
 #   ./driver.sh dev '<cmd>' ...      run shell commands over the debug console
 #   ./driver.sh watch [secs]         tail the board console
-#   ./driver.sh screenshot [out.png] grab the HDMI framebuffer as PNG
+#   ./driver.sh screenshot [out.png] grab /dev/fb0 as PNG (fbdev console, not cog)
 #   ./driver.sh deploy [--reboot]    DISABLED: slots are now BuildSys roots (p4/p5)
 #   ./driver.sh deploy-modules       replace /lib/modules/<ver> on the board
 #   ./driver.sh push LOCAL REMOTE    copy one file onto the board
+#   ./driver.sh sync [-n]            rsync the built rootfs onto the LIVE root
+#                                    (-n dry run: list what would change)
 #   ./driver.sh slot [0|1]           show / set boot-active (rollback)
 #   ./driver.sh reboot               reboot and wait for the login prompt
 #   ./driver.sh config-check         defconfig vs live .config drift
@@ -146,6 +148,66 @@ cmd_deploy_modules() { "${DEPLOY[@]}" modules; }
 cmd_push()           { "${DEPLOY[@]}" push "$@"; }
 cmd_slot()           { "${DEPLOY[@]}" slot "$@"; }
 
+# 'sync': make the board's running root match images/rootfs.ext2 without a
+# reflash. The source is the built ext4 image, not target/: Buildroot applies
+# owners, modes, setuid bits and the generated /etc/passwd|shadow|group only
+# while making the image. debugfs rdump unpacks it (modes and mtimes kept); a
+# read-only rsync daemon serves it for the call and the board pulls (there is
+# no SSH server on the board). rsync writes each file under a temp name and
+# renames it, so running programs keep their old copy until restarted.
+# Runtime and local state below is never touched; neither is the kernel in
+# use: /boot/image.itb is replaced and takes effect at the next reboot.
+SYNC_PORT=18873
+SYNC_KEEP=(/dev/ /proc/ /sys/ /tmp/ /run/ /var/lib/ /lost+found/ '/root/.*'
+           /crond.reboot /etc/wpa_supplicant.conf /etc/default/koki-kiosk
+           /etc/default/ntp)
+cmd_sync() {
+    # --checksum: every rebuild re-stamps files with unchanged content; compare
+    # content so only real changes are written (eMMC wear, running binaries)
+    local opts="--checksum" o img="$OUT/images/rootfs.ext2" stage="$WORK/rootfs-sync"
+    for o in "$@"; do
+        case $o in
+            -n) opts="$opts --dry-run" ;;
+            *) echo "sync: unknown option $o" >&2; return 2 ;;
+        esac
+    done
+    [ -f "$img" ] || { echo "sync: $img missing - build first" >&2; return 1; }
+
+    local bip hip
+    bip=$("${BOARD[@]}" 'ip -4 -o addr show scope global | sed -n "1s|.* inet \([0-9.]*\)/.*|\1|p"' \
+          | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -1)
+    [ -n "$bip" ] || { echo "sync: board has no IPv4 address" >&2; return 1; }
+    hip=$(ip -4 route get "$bip" | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+    echo "[sync] board $bip, host $hip"
+
+    rm -rf "$stage"; mkdir -p "$stage"
+    # rdump complains it cannot chown as a normal user; modes are what matter
+    debugfs -R "rdump / $stage" "$img" >/dev/null 2>&1 || true
+    [ -x "$stage/bin/busybox" ] || { echo "sync: unpacking $img failed" >&2; return 1; }
+    echo "[sync] unpacked $(du -sh "$stage" | cut -f1) from $(basename "$img")"
+
+    cat > "$WORK/rsyncd.conf" <<CONF
+pid file = $WORK/rsyncd.pid
+use chroot = no
+[koki]
+    path = $stage
+    read only = yes
+    hosts allow = $bip
+CONF
+    rsync --daemon --no-detach --config="$WORK/rsyncd.conf" --address="$hip" \
+          --port=$SYNC_PORT --log-file="$WORK/rsyncd.log" &
+    local dpid=$!
+    trap "kill $dpid 2>/dev/null" RETURN
+    sleep 1
+
+    local ex="" k
+    for k in "${SYNC_KEEP[@]}"; do ex="$ex --exclude='$k'"; done
+    # -x: never descend into (or delete inside) other mounts on the board
+    "${BOARD[@]}" --timeout 900 \
+        "rsync -rlptDHx --delete --numeric-ids --itemize-changes --stats $opts $ex rsync://$hip:$SYNC_PORT/koki/ / > /tmp/sync.log 2>&1; echo rsync-rc=\$?; sync" \
+        'grep -E "^([<>ch][fdLDS]|\*deleting)" /tmp/sync.log | tail -40; grep -E "^(Number of (regular )?files transferred|Number of deleted files|Total transferred file size):" /tmp/sync.log'
+}
+
 # ------------------------------------------------------------ checks ---------
 cmd_config_check() {
     local t="$WORK/config-check" br
@@ -229,6 +291,7 @@ case "${1:-}" in
     deploy)         shift; cmd_deploy "$@" ;;
     deploy-modules) shift; cmd_deploy_modules "$@" ;;
     push)           shift; cmd_push "$@" ;;
+    sync)           shift; cmd_sync "$@" ;;
     slot)           shift; cmd_slot "$@" ;;
     reboot)         shift; cmd_reboot "$@" ;;
     *) awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' \

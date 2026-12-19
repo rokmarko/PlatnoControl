@@ -1,0 +1,48 @@
+#!/bin/sh
+# KoKi kiosk supervisor: runs cog (WPE WebKit, DRM/KMS backend) full screen
+# on HDMI while a monitor is connected. Stops it on disconnect, restarts it
+# on reconnect (cog-drm picks the mode only at start) or if it exits.
+URL="${KIOSK_URL:-https://platno.hozana.si/screen.php}"
+# Cap the HDMI mode: the Mali-G52 is too slow to render pages at 4K, so the
+# monitor gets 1080p and scales it. cog picks the largest mode within the cap.
+MODE_MAX="${KIOSK_MODE_MAX:-1920x1080@60}"
+[ -r /etc/default/koki-kiosk ] && . /etc/default/koki-kiosk
+export COG_PLATFORM_DRM_MODE_MAX="$MODE_MAX"
+
+export XDG_RUNTIME_DIR=/run/kiosk HOME=/root
+mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+
+hdmi_connected() {
+    for s in /sys/class/drm/card*-HDMI-A-*/status; do
+        [ "$(cat "$s" 2>/dev/null)" = connected ] && return 0
+    done
+    return 1
+}
+
+wait_network() {        # up to 30 s for a default route, so the first load works
+    i=0
+    while [ $i -lt 30 ] && ! ip route | grep -q '^default'; do sleep 1; i=$((i+1)); done
+    # and up to 60 s for a sane clock (ntpd): with a 1970 date TLS rejects the
+    # server certificate and cog only shows an error page
+    i=0
+    while [ $i -lt 60 ] && [ "$(date +%Y)" -lt 2025 ]; do sleep 1; i=$((i+1)); done
+}
+
+pid=
+while :; do
+    if hdmi_connected; then
+        if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+            wait_network
+            logger -t koki-kiosk "HDMI connected, starting cog $URL (mode <= $MODE_MAX)"
+            cog --platform=drm "$URL" </dev/null >/dev/null 2>&1 &
+            pid=$!
+        fi
+    elif [ -n "$pid" ]; then
+        logger -t koki-kiosk "HDMI disconnected, stopping cog"
+        kill "$pid" 2>/dev/null
+        sleep 1; kill -9 "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        pid=
+    fi
+    sleep 2
+done

@@ -28,7 +28,7 @@ genimage \
     --config    "${BOARD_DIR}/genimage.cfg"
 
 # Both images are written sparsely by genimage - they share one 13.9 GiB
-# table of which only the loaders, boot-0 and the 512 MiB ext4 rootfs hold
+# table of which only the loaders, boot-0 and the 1 GiB ext4 rootfs hold
 # anything. bmaptool records which blocks are actually mapped so
 # flashing writes only those. Must run on the raw image, before compression:
 # it is the sparse map on disk that it reads.

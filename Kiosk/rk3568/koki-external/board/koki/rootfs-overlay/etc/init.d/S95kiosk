@@ -1,0 +1,18 @@
+#!/bin/sh
+# Start the HDMI kiosk supervisor (/usr/sbin/koki-kiosk).
+PIDFILE=/var/run/koki-kiosk.pid
+case "$1" in
+  start)
+    echo "Starting kiosk"
+    start-stop-daemon -S -b -m -p $PIDFILE -x /usr/sbin/koki-kiosk
+    ;;
+  stop)
+    echo "Stopping kiosk"
+    start-stop-daemon -K -p $PIDFILE -s TERM 2>/dev/null
+    killall cog 2>/dev/null
+    rm -f $PIDFILE
+    ;;
+  restart|reload) "$0" stop; sleep 1; "$0" start ;;
+  *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac
+exit 0

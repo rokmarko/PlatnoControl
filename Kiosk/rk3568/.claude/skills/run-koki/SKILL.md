@@ -103,11 +103,23 @@ sgdisk -e /dev/mmcblk0      # backup GPT to the real end (image 14248 MiB, eMMC 
 About 6 minutes for the write at ~35 MiB/s, plus 5 for the read-back.
 
 **Re-flash over an existing KoKi layout**: use the block map, which writes only
-the ~385 MiB that hold data: `bmap-writer` is in the image, and
+the ~560 MiB that hold data: `bmap-writer` is in the image, and
 `images/emmc.img.bmap` is produced by `post-image.sh`.
 
 The vendor eMMC's first 16 MiB (loader area) and partition table were saved
 before the first flash; there is no vendor image backup beyond that.
+
+**Update a running board without reflashing**: `$D sync` (below) is the normal
+way to get a new rootfs onto the board. A full write is only needed for the
+loader, the partition table or a board that does not boot.
+
+**Replace the root partition itself** (e.g. it is too broken to sync): the
+running root cannot be overwritten. Write `rootfs.ext2` to the empty p4 slot,
+interrupt U-Boot on the console (spam space/^C after `reboot`), then
+`setenv boot-dev 0; ext4load mmc 0:4 ${loadaddr} /boot/image.itb;
+setenv bootargs "root=/dev/mmcblk0p4 rootwait rw console=ttyS2,1500000 cma=256M";
+bootm ${loadaddr}#KoKi-1.0`, write p3 from there, reboot (U-Boot falls back to
+p3 because p4 holds no SquashFS), and zero the first MiBs of p4 again.
 
 There is no `rkdeveloptool` on this host. A board with a broken eMMC loader can
 also be recovered by booting from SD and rewriting the eMMC as above.
@@ -118,9 +130,27 @@ also be recovered by booting from SD and rewriting the eMMC as above.
 $D dev 'uname -a' 'ip -br addr'     # run commands over the console
 $D watch 20                          # tail the console for N seconds
 $D reboot                            # reboot, wait for "koki login: "
-$D screenshot /tmp/hdmi.png          # /dev/fb0 as PNG (needs a network path to this host)
 $D push LOCAL REMOTE                 # copy one file, sha256-checked
+$D sync -n                           # what a sync would change (dry run)
+$D sync                              # make the live root match images/rootfs.ext2
+$D dev koki-display                  # HDMI state, monitor size, mode in use (-a: all modes)
 ```
+
+**`sync`** unpacks `images/rootfs.ext2` with `debugfs rdump` (not `target/`:
+owners, modes, setuid bits and the generated passwd/shadow/group exist only in
+the image), serves it from a temporary read-only rsync daemon on port 18873, and
+has the board pull it with `rsync --delete --checksum -x`. Only files whose
+content changed are written; `/boot/image.itb` always differs (the FIT carries a
+build timestamp). Never touched: `/dev /proc /sys /tmp /run /var/lib`, root's
+dotfiles, `/crond.reboot`, `/etc/wpa_supplicant.conf` and the
+`/etc/default/{koki-kiosk,ntp}` overrides (`SYNC_KEEP` in driver.sh). Files are
+replaced by rename, so running programs keep the old copy: restart what changed
+(`/etc/init.d/S95kiosk restart` for the browser) or reboot (needed for a new
+kernel/DTB in `/boot/image.itb` and for modules).
+
+`screenshot` reads `/dev/fb0`, which shows only the fbdev console: cog renders
+on its own KMS plane, so it does not capture the kiosk page. Use `koki-display`
+to check the mode, and look at the monitor.
 
 `dev` prints one block per command:
 

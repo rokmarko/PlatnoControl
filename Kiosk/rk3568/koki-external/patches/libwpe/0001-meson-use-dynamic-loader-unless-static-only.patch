@@ -1,0 +1,24 @@
+From: KoKi <koki@localhost>
+Subject: [PATCH] meson: use the dynamic loader unless building static-only
+
+With default_library=both (Buildroot BR2_SHARED_STATIC_LIBS) meson.build
+picked src/loader-static.c, which needs _wpe_loader_interface from the
+application, so linking the shared libwpe with -Wl,--no-undefined fails.
+The shared library must use src/loader.c; only a static-only build may
+use the static loader.
+
+---
+ meson.build | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/meson.build
++++ b/meson.build
+@@ -99,7 +99,7 @@
+ 	'src/renderer-host.c',
+ 	'src/version.c',
+ 	'src/view-backend.c',
+-	get_option('default_library') == 'shared' ? 'src/loader.c' : 'src/loader-static.c',
++	get_option('default_library') == 'static' ? 'src/loader-static.c' : 'src/loader.c',
+ 	install: true,
+ 	dependencies: dependencies,
+ 	version: soversion,

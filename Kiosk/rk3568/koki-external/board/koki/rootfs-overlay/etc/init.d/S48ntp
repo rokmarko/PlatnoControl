@@ -1,0 +1,21 @@
+#!/bin/sh
+# Keep the clock in sync (busybox ntpd). Without a valid date TLS fails, so
+# the kiosk page would not load. The RK809 RTC keeps time across reboots
+# (the kernel writes it back every 11 min while ntpd keeps the clock synced).
+NTP_SERVERS="${NTP_SERVERS:-0.pool.ntp.org 1.pool.ntp.org 2.pool.ntp.org}"
+[ -r /etc/default/ntp ] && . /etc/default/ntp
+PIDFILE=/var/run/ntpd.pid
+case "$1" in
+  start)
+    echo "Starting ntpd"
+    args=""; for s in $NTP_SERVERS; do args="$args -p $s"; done
+    start-stop-daemon -S -b -m -p $PIDFILE -x /usr/sbin/ntpd -- -n $args
+    ;;
+  stop)
+    echo "Stopping ntpd"
+    start-stop-daemon -K -p $PIDFILE 2>/dev/null; rm -f $PIDFILE
+    ;;
+  restart|reload) "$0" stop; sleep 1; "$0" start ;;
+  *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac
+exit 0

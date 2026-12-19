@@ -1,0 +1,29 @@
+#!/bin/sh
+# koki-display - what is on the display output.
+#
+#   koki-display       connector state, monitor size and the mode in use
+#   koki-display -a    ... plus every mode the monitor offers
+#
+# Reads KMS state with libdrm's modetest; works while cog holds the display.
+ALL=0; [ "${1:-}" = "-a" ] && ALL=1
+
+modetest -M rockchip -c 2>/dev/null | awk -v all=$ALL '
+    /^[0-9]+\t/ { con = ($4 ~ /HDMI|DP|DSI|LVDS/) }
+    con && /^[0-9]+\t/ {
+        printf "%-10s %s", $4, $3
+        if ($3 == "connected") printf ", monitor %s mm", $5
+        printf "\n"; next
+    }
+    con && /^  #[0-9]+ / {
+        n++
+        if (n == 1) printf "  offers   %s @ %s Hz (first listed)\n", $2, $3
+        if (all) printf "    %-4s %-11s %s Hz\n", $1, $2, $3
+    }
+    /props:/ { con = 0; n = 0 }'
+
+# The CRTC with a framebuffer attached is the one scanning out.
+modetest -M rockchip -p 2>/dev/null | awk '
+    /^CRTCs:/ { c = 1; next } /^Planes:/ { c = 0 }
+    c && /^[0-9]+\t/ { live = ($2 != 0) }
+    c && live && /^  #[0-9]+ / { printf "  in use   %s @ %s Hz\n", $2, $3; live = 0; found = 1 }
+    END { if (!found) print "  in use   nothing (no output active)" }'
