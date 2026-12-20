@@ -1,0 +1,38 @@
+#!/bin/sh
+#
+# Start the network. Loopback comes up at once; the other interfaces (both
+# GMACs on DHCP) come up in the background so boot, and with it the kiosk on
+# HDMI, does not wait for PHY link and DHCP. Services that need the network
+# wait for it themselves: koki-kiosk for a default route, ntpd retries.
+#
+
+# Debian ifupdown needs the /run/network lock directory
+mkdir -p /run/network
+
+case "$1" in
+  start)
+	printf "Starting network: "
+	/sbin/ifup lo
+	# One ifup per interface, all at once: with "ifup -a" a port waited for
+	# the previous port's DHCP attempt before it was even configured.
+	for i in $(sed -n 's/^auto[[:space:]]\+//p' /etc/network/interfaces); do
+		[ "$i" = lo ] && continue
+		( /sbin/ifup "$i" 2>&1 | logger -t "network.$i" ) </dev/null >/dev/null 2>&1 &
+	done
+	echo "OK (in background)"
+	;;
+  stop)
+	printf "Stopping network: "
+	/sbin/ifdown -a
+	[ $? = 0 ] && echo "OK" || echo "FAIL"
+	;;
+  restart|reload)
+	"$0" stop
+	/sbin/ifup -a
+	;;
+  *)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+esac
+
+exit 0

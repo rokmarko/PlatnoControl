@@ -76,7 +76,9 @@ while :; do
         if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
             wait_network
             logger -t koki-kiosk "HDMI connected, starting cog $URL (mode <= $MODE_MAX)"
-            cog --platform=drm $COG_OPTS "$URL" </dev/null >/tmp/cog.log 2>&1 &
+            # appended, one marker per start, so an early exit stays readable
+            echo "=== $(date '+%F %T') uptime $(cut -d' ' -f1 /proc/uptime): cog start" >>/tmp/cog.log
+            cog --platform=drm $COG_OPTS "$URL" </dev/null >>/tmp/cog.log 2>&1 &
             pid=$!
         fi
     elif [ -n "$pid" ]; then

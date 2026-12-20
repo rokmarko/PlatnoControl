@@ -1,0 +1,41 @@
+From: KoKi <koki@localhost>
+Subject: [PATCH] drm: use a free CRTC when no encoder is bound yet
+
+cog only used an encoder that already drove a CRTC, so right after boot,
+before fbcon had set a mode on the hotplugged HDMI connector, it failed
+with "no crtc for encoder found!" and exited. Fall back to the first CRTC
+one of the connector's encoders can drive; cog sets the mode itself.
+
+---
+--- a/platform/drm/cog-platform-drm.c	2026-12-20 10:32:11.087171966 +0100
+--- a/platform/drm/cog-platform-drm.c	2026-12-20 10:32:11.087171966 +0100
++++ b/platform/drm/cog-platform-drm.c	2026-12-20 10:32:38.453023171 +0100
+@@ -525,6 +525,28 @@
+         g_clear_pointer (&drm_data.encoder, drmModeFreeEncoder);
+     }
+ 
++    /*
++     * No encoder is bound to a CRTC yet (e.g. right after boot, before fbcon
++     * has set a mode on a hotplugged connector): take the first CRTC one of
++     * the connector's encoders can drive. The mode is set below anyway.
++     */
++    for (int i = 0; !drm_data.encoder && i < drm_data.connector.obj->count_encoders; ++i) {
++        drmModeEncoder *encoder = drmModeGetEncoder(drm_data.fd, drm_data.connector.obj->encoders[i]);
++        if (!encoder)
++            continue;
++        for (int j = 0; j < drm_data.base_resources->count_crtcs; ++j) {
++            if (encoder->possible_crtcs & (1u << j)) {
++                drm_data.encoder = encoder;
++                drm_data.crtc.obj_id = drm_data.base_resources->crtcs[j];
++                g_debug("init_drm: no bound encoder, using CRTC %u for encoder %u",
++                        (unsigned) drm_data.crtc.obj_id, (unsigned) encoder->encoder_id);
++                break;
++            }
++        }
++        if (!drm_data.encoder)
++            drmModeFreeEncoder(encoder);
++    }
++
+     if (!drm_data.encoder) {
+         fprintf(stderr, "no crtc for encoder found!\n");
+         return FALSE;
