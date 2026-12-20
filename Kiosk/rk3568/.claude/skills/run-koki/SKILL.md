@@ -160,7 +160,50 @@ to check the mode, and look at the monitor.
 ### RC: 0
 ```
 
-Root has an empty password, so login is automatic. One reader per tty: close
+**SSH**: `ssh root@<board-ip>` with a key from
+`koki-external/board/koki/authorized_keys` (local to the build host, git-ignored;
+post-build installs it, and `sync` leaves `/root/.ssh` alone, so push a changed
+file with `$D push`). Password/empty-password logins are refused. Host keys are
+made on first boot in `/etc/ssh` and kept (also by `sync`).
+
+**Platno LAN relay**: `/opt/platno-relay` (copied from `Relay/` at build time),
+run as `nobody` by `S60relay` on TCP 8765; `curl http://<board-ip>:8765/health`.
+Phone token: `PLATNO_RELAY_TOKEN=...` in `/etc/default/platno-relay`. Its screen
+side is the userscript `Script/platno-screen-lan.user.js`, injected by cog (see
+Userscripts); the relay reports `screen=1` once screen.php is up.
+
+**Kiosk display settings** (`/etc/default/koki-kiosk`, then
+`/etc/init.d/S95kiosk restart`): `MODE_MAX=WxH@Hz` caps the HDMI mode (default
+1920x1200@60; cog takes the largest mode within it), `RENDERER=gles|modeset`
+picks cog's DRM renderer. Keep `gles`: `modeset` scans the GPU buffers out
+directly and shows the page as garbled vertical columns on this board.
+
+**Run JavaScript in the kiosk page**: put `INSPECTOR=0.0.0.0:9222` in the
+board's `/etc/default/koki-kiosk` and restart the kiosk
+(`/etc/init.d/S95kiosk restart`). cog then serves WebKit's remote inspector,
+and `python3 -I $HERE/wk_eval.py <board-ip>:9222 'document.title'` evaluates an
+expression in the page and prints the result as JSON (promises are awaited).
+Anyone who can reach that port can run any script in the page, so remove the
+line again when done. cog's own log is `/tmp/cog.log`.
+
+**Userscripts**: cog is patched (`patches/cog`) with `--user-script=PATH`,
+which honours Greasemonkey `@match`/`@include` and `@run-at` headers. The kiosk
+passes every `/usr/share/koki-kiosk/userscripts/*.user.js`; post-build installs
+`Script/platno-screen-lan.user.js` there.
+
+**Persistent data**: `S05data` mounts p6 (`root-data`, btrfs) of the boot disk
+at `/data` (formatting it only if it was never written). The kiosk keeps all
+browser state in `/data/kiosk`: WebKit storage (`data/`), HTTP and shader cache
+(`cache/`), `cookies.sqlite`. `sync` never touches `/data`.
+
+**Platno login**: `/data/kiosk/login` (root only) with `EMAIL=...` and
+`PASSWORD=...` lines. At each cog start `koki-autologin` turns it into a
+userscript in `/run/kiosk` that fills in and submits the form on `auth.php`
+(at most once per 5 minutes, so a wrong password does not hammer the server).
+The session cookie itself is not kept on disk, so this is what logs the screen
+back in after a restart. Without a password there is no autologin.
+
+Root has an empty password, so console login is automatic. One reader per tty: close
 minicom/picocom first.
 
 `push`, `screenshot` and `deploy-modules` have the board pull from an HTTP

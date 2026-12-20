@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""koki-autologin LOGINFILE OUTFILE
+
+Writes a userscript that logs the kiosk in on platno.hozana.si/auth.php, from
+LOGINFILE (lines EMAIL=... and PASSWORD=..., kept on /data, root only). cog
+injects it with --user-script. The credentials are embedded as JSON strings, so
+any character in the password is safe. The script tries at most once every
+5 minutes per tab, so a wrong password cannot hammer the server.
+Exits 1 (writes nothing) if LOGINFILE has no EMAIL or PASSWORD.
+"""
+import json, os, sys
+
+src, dst = sys.argv[1], sys.argv[2]
+cred = {}
+with open(src, encoding="utf-8") as f:
+    for line in f:
+        line = line.rstrip("\r\n")
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            cred[k.strip().upper()] = v
+email, password = cred.get("EMAIL", "").strip(), cred.get("PASSWORD", "")
+if not email or not password:
+    sys.exit(1)
+
+js = """// ==UserScript==
+// @name         KoKi autologin
+// @match        https://platno.hozana.si/auth.php*
+// @run-at       document-end
+// ==/UserScript==
+(function () {
+    'use strict';
+    var EMAIL = %s, PASSWORD = %s, RETRY_MS = 5 * 60 * 1000, KEY = 'koki_autologin_at';
+    if (/[?&]reset_token=/.test(location.search)) return;     // password reset link: leave it alone
+    var wait = RETRY_MS - (Date.now() - Number(sessionStorage.getItem(KEY) || 0));
+    if (wait > 0) {                                              // tried recently (wrong password?)
+        setTimeout(function () { location.reload(); }, wait);
+        return;
+    }
+    (function attempt(n) {
+        var form = document.getElementById('login-form');
+        var e = document.getElementById('login-email');
+        var p = document.getElementById('login-password');
+        if (!form || !e || !p || !window.AUTH || !window.jQuery) {
+            if (n < 60) setTimeout(function () { attempt(n + 1); }, 500);
+            return;
+        }
+        sessionStorage.setItem(KEY, String(Date.now()));
+        e.value = EMAIL;
+        p.value = PASSWORD;
+        if (form.requestSubmit) form.requestSubmit();
+        else form.dispatchEvent(new Event('submit', { cancelable: true }));
+        // a failed login stays on auth.php: try again after RETRY_MS
+        setTimeout(function () { location.reload(); }, RETRY_MS);
+    })(0);
+})();
+""" % (json.dumps(email), json.dumps(password))
+
+fd = os.open(dst + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write(js)
+os.replace(dst + ".tmp", dst)

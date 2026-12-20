@@ -1,0 +1,12 @@
+#!/bin/sh
+# Supervisor for the Platno LAN relay (phone <-> screen.php, see Relay/README.md
+# in the PlatnoControl repo): restarts it whenever it exits, like the systemd
+# unit's Restart=always on the PC kiosk. Started by /etc/init.d/S60relay.
+PLATNO_RELAY_PORT=8765
+PLATNO_RELAY_TOKEN=
+[ -r /etc/default/platno-relay ] && . /etc/default/platno-relay
+export PLATNO_RELAY_PORT PLATNO_RELAY_TOKEN
+while :; do
+    python3 /opt/platno-relay/platno_relay.py 2>&1 | logger -t platno-relay
+    sleep 2
+done

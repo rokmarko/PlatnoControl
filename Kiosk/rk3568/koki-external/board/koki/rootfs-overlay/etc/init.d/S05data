@@ -1,0 +1,37 @@
+#!/bin/sh
+# Mount the persistent data partition (p6 "root-data", btrfs) at /data.
+#
+# Kiosk state lives there (browser storage, cache, cookies, the Platno login):
+# it survives reflashing or updating the root filesystems. p6 is taken from the
+# disk the root is on (root= in /proc/cmdline), so booting from SD uses the SD
+# card's p6, never the eMMC's. A p6 that was never written (all zeros)
+# gets a filesystem.
+# Format only a partition whose first MiB is all zeros (never written): a mount
+# can also fail for other reasons, and that must not wipe real data.
+never_written() {
+    [ "$(dd if="$1" bs=64k count=16 2>/dev/null | tr -d '\000' | head -c 1 | wc -c)" -eq 0 ]
+}
+
+case "$1" in
+  start)
+    ROOT=$(sed -n 's/.*root=\([^ ]*\).*/\1/p' /proc/cmdline)
+    DEV="${ROOT%p*}p6"
+    mkdir -p /data
+    grep -q " /data " /proc/mounts && exit 0
+    echo -n "Mounting $DEV on /data: "
+    if mount -t btrfs -o noatime "$DEV" /data 2>/dev/null; then
+        echo "OK"
+    elif [ -b "$DEV" ] && never_written "$DEV" &&
+         mkfs.btrfs -q -f -L root-data "$DEV" >/dev/null 2>&1 &&
+         mount -t btrfs -o noatime "$DEV" /data; then
+        echo "OK (new filesystem)"
+    else
+        echo "FAIL - /data stays on the root filesystem"
+    fi
+    ;;
+  stop)
+    sync; umount /data 2>/dev/null
+    ;;
+  *) echo "Usage: $0 {start|stop}"; exit 1 ;;
+esac
+exit 0

@@ -158,9 +158,9 @@ cmd_slot()           { "${DEPLOY[@]}" slot "$@"; }
 # Runtime and local state below is never touched; neither is the kernel in
 # use: /boot/image.itb is replaced and takes effect at the next reboot.
 SYNC_PORT=18873
-SYNC_KEEP=(/dev/ /proc/ /sys/ /tmp/ /run/ /var/lib/ /lost+found/ '/root/.*'
+SYNC_KEEP=(/dev/ /proc/ /sys/ /tmp/ /run/ /data/ /var/lib/ /lost+found/ '/root/.*'
            /crond.reboot /etc/wpa_supplicant.conf /etc/default/koki-kiosk
-           /etc/default/ntp)
+           /etc/default/ntp /etc/default/platno-relay '/etc/ssh/ssh_host_*')
 cmd_sync() {
     # --checksum: every rebuild re-stamps files with unchanged content; compare
     # content so only real changes are written (eMMC wear, running binaries)

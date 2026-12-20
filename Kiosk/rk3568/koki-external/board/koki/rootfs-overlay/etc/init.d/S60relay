@@ -1,0 +1,18 @@
+#!/bin/sh
+# Platno LAN relay on TCP 8765 (/usr/sbin/platno-relay), as user nobody.
+# Phone token: PLATNO_RELAY_TOKEN=... in /etc/default/platno-relay.
+PIDFILE=/var/run/platno-relay.pid
+case "$1" in
+  start)
+    echo "Starting platno-relay"
+    start-stop-daemon -S -b -m -p $PIDFILE -c nobody -x /usr/sbin/platno-relay
+    ;;
+  stop)
+    echo "Stopping platno-relay"
+    start-stop-daemon -K -p $PIDFILE 2>/dev/null; rm -f $PIDFILE
+    pkill -f /opt/platno-relay/platno_relay.py 2>/dev/null
+    ;;
+  restart|reload) "$0" stop; sleep 1; "$0" start ;;
+  *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac
+exit 0

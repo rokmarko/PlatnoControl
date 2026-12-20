@@ -4,13 +4,55 @@
 # on reconnect (cog-drm picks the mode only at start) or if it exits.
 URL="${KIOSK_URL:-https://platno.hozana.si/screen.php}"
 # Cap the HDMI mode: the Mali-G52 is too slow to render pages at 4K, so the
-# monitor gets 1080p and scales it. cog picks the largest mode within the cap.
-MODE_MAX="${KIOSK_MODE_MAX:-1920x1080@60}"
+# monitor gets at most 1920x1200 and scales it. cog picks the largest mode
+# within the cap.
+MODE_MAX="${KIOSK_MODE_MAX:-1920x1200@60}"
+# Remote Web Inspector, off unless set (e.g. INSPECTOR=0.0.0.0:9222): whoever
+# can reach the port can run any JavaScript in the page. It serves the target
+# list at http://<board>:9222/ and the inspector protocol on its WebSocket;
+# Runtime.evaluate there returns results (see wk_eval.py in the run-koki skill).
+INSPECTOR="${KIOSK_INSPECTOR:-}"
+# cog-drm renderer. "modeset" scans the GPU's buffers out directly, and on
+# the RK3568 (panfrost + VOP2) that shows the page as garbled vertical
+# columns; "gles" composites each frame into a buffer the VOP reads right.
+RENDERER="${KIOSK_RENDERER:-gles}"
 [ -r /etc/default/koki-kiosk ] && . /etc/default/koki-kiosk
 export COG_PLATFORM_DRM_MODE_MAX="$MODE_MAX"
+export COG_PLATFORM_PARAMS="${COG_PLATFORM_PARAMS:-renderer=$RENDERER}"
+COG_OPTS=""
+# Userscripts (Greasemonkey-style headers: @match, @run-at), injected by cog's
+# --user-script (patches/cog): the Platno LAN relay's screen side lives here.
+for us in /usr/share/koki-kiosk/userscripts/*.user.js; do
+    [ -f "$us" ] && COG_OPTS="$COG_OPTS --user-script=$us"
+done
+if [ -n "$INSPECTOR" ]; then
+    export WEBKIT_INSPECTOR_HTTP_SERVER="$INSPECTOR"
+    COG_OPTS="$COG_OPTS --enable-developer-extras=true"
+fi
 
 export XDG_RUNTIME_DIR=/run/kiosk HOME=/root
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+
+# Browser state on the persistent data partition (/data, see S05data): WebKit
+# storage (localStorage, IndexedDB, ...), HTTP and shader cache, cookies. It
+# survives reflashing and root filesystem updates.
+STATE=/data/kiosk
+mkdir -p "$STATE/data" "$STATE/cache" && chmod 700 "$STATE"
+export XDG_DATA_HOME="$STATE/data" XDG_CACHE_HOME="$STATE/cache"
+COG_OPTS="$COG_OPTS --cookie-jar=sqlite:$STATE/cookies.sqlite"
+
+# Platno login: with $STATE/login (EMAIL=..., PASSWORD=...) a generated
+# userscript logs in on auth.php whenever the session is gone, e.g. after a
+# restart (the PHP session cookie is not kept on disk).
+LOGIN="$STATE/login"
+if [ -f "$LOGIN" ]; then
+    chmod 600 "$LOGIN"
+    if koki-autologin "$LOGIN" "$XDG_RUNTIME_DIR/autologin.user.js"; then
+        COG_OPTS="$COG_OPTS --user-script=$XDG_RUNTIME_DIR/autologin.user.js"
+    else
+        logger -t koki-kiosk "$LOGIN has no EMAIL or PASSWORD: no autologin"
+    fi
+fi
 
 hdmi_connected() {
     for s in /sys/class/drm/card*-HDMI-A-*/status; do
@@ -34,7 +76,7 @@ while :; do
         if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
             wait_network
             logger -t koki-kiosk "HDMI connected, starting cog $URL (mode <= $MODE_MAX)"
-            cog --platform=drm "$URL" </dev/null >/dev/null 2>&1 &
+            cog --platform=drm $COG_OPTS "$URL" </dev/null >/tmp/cog.log 2>&1 &
             pid=$!
         fi
     elif [ -n "$pid" ]; then

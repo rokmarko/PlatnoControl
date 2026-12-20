@@ -54,6 +54,9 @@ BR2_PACKAGE_MESA3D_GBM=y
 # modetest: koki-display reads the HDMI mode in use
 BR2_PACKAGE_LIBDRM_INSTALL_TESTS=y
 BR2_PACKAGE_WPEWEBKIT=y
+# TLS for libsoup/WebKit (OpenSSL backend); without it every https:// load
+# fails with "TLS support is not available"
+BR2_PACKAGE_GLIB_NETWORKING=y
 BR2_PACKAGE_COG=y
 # cog draws straight to KMS (no Wayland compositor); /usr/sbin/koki-kiosk
 # starts it when HDMI is connected.
@@ -61,6 +64,8 @@ BR2_PACKAGE_COG=y
 BR2_PACKAGE_COG_PLATFORM_DRM=y
 BR2_PACKAGE_COG_PROGRAMS_HOME_URI="https://platno.hozana.si/screen.php"
 BR2_PACKAGE_DEJAVU=y
+# Python for the Platno LAN relay (/opt/platno-relay, from ../../Relay)
+BR2_PACKAGE_PYTHON3=y
 BR2_PACKAGE_QT5=y
 BR2_PACKAGE_QT5BASE_WIDGETS=y
 BR2_PACKAGE_QT5BASE_EGLFS=y
@@ -147,7 +152,8 @@ BR2_PACKAGE_MODEM_MANAGER_LIBQMI=y
 BR2_PACKAGE_NETCAT=y
 BR2_PACKAGE_NFTABLES=y
 BR2_PACKAGE_OPENSSH=y
-# BR2_PACKAGE_OPENSSH_SERVER is not set
+# SSH server for remote access: key login only (root has no password)
+BR2_PACKAGE_OPENSSH_SERVER=y
 # BR2_PACKAGE_OPENSSH_SANDBOX is not set
 BR2_PACKAGE_PHYTOOL=y
 BR2_PACKAGE_RSYNC=y

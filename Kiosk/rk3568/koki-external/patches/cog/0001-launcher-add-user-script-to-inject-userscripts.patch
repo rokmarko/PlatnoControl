@@ -1,0 +1,112 @@
+From: KoKi <koki@localhost>
+Subject: [PATCH] launcher: add --user-script to inject userscripts
+
+Adds a repeatable --user-script=PATH option. Each file is added to the web
+view's WebKitUserContentManager as a top-frame user script in the page's
+own JavaScript world (like Greasemonkey's "@grant none"). The metadata
+block of a Greasemonkey/Tampermonkey script is honoured: @match/@include
+become the URL allow list (default: all pages), @run-at document-end or
+document-idle injects at document end (default: document start). Existing
+userscripts therefore load unchanged.
+
+KoKi uses it for the Platno screen-side LAN userscript, which on the PC
+kiosk runs in Tampermonkey.
+
+---
+ launcher/cog-launcher.c | 70 +++++++++++++++++++++++++++++++++++++++++
+--- a/launcher/cog-launcher.c
++++ b/launcher/cog-launcher.c
+@@ -52,6 +52,7 @@
+         enum webprocess_fail_action action_id;
+     } on_failure;
+     char    *web_extensions_dir;
++    GStrv    user_scripts;
+     gboolean ignore_tls_errors;
+ #if !COG_USE_WPE2
+     gboolean enable_sandbox;
+@@ -263,6 +264,60 @@
+     return NULL;
+ }
+ 
++/*
++ * --user-script=PATH: inject a JavaScript file into the top frame of matching
++ * pages, in the page's own world (like Greasemonkey's "@grant none"). The
++ * metadata block of a Greasemonkey/Tampermonkey script is honoured:
++ *   // @match / @include  URL pattern(s) the script runs on (default: all)
++ *   // @run-at            document-start (default) or document-end/-idle
++ * so existing userscripts load unchanged.
++ */
++static void
++cog_launcher_add_user_script(WebKitUserContentManager *manager, const char *path)
++{
++    g_autoptr(GError) error = NULL;
++    g_autofree char  *source = NULL;
++    if (!g_file_get_contents(path, &source, NULL, &error)) {
++        g_warning("Cannot read user script '%s': %s", path, error->message);
++        return;
++    }
++
++    WebKitUserScriptInjectionTime when = WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START;
++    g_autoptr(GPtrArray)          allow = g_ptr_array_new_with_free_func(g_free);
++    g_auto(GStrv)                 lines = g_strsplit(source, "\n", -1);
++    gboolean                      in_meta = FALSE;
++    for (char **l = lines; *l; l++) {
++        g_autofree char *line = g_strstrip(g_strdup(*l));
++        if (g_str_has_prefix(line, "// ==UserScript==")) {
++            in_meta = TRUE;
++            continue;
++        }
++        if (g_str_has_prefix(line, "// ==/UserScript=="))
++            break;
++        if (!in_meta || !g_str_has_prefix(line, "//"))
++            continue;
++        char *kv = g_strstrip(line + 2);
++        if (g_str_has_prefix(kv, "@match") || g_str_has_prefix(kv, "@include")) {
++            char *v = g_strstrip(kv + strcspn(kv, " \t"));
++            if (*v)
++                g_ptr_array_add(allow, g_strdup(v));
++        } else if (g_str_has_prefix(kv, "@run-at")) {
++            char *v = g_strstrip(kv + strlen("@run-at"));
++            if (g_str_equal(v, "document-end") || g_str_equal(v, "document-idle"))
++                when = WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END;
++        }
++    }
++    g_ptr_array_add(allow, NULL);
++
++    WebKitUserScript *script =
++        webkit_user_script_new(source, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, when,
++                               allow->len > 1 ? (const char *const *) allow->pdata : NULL, NULL);
++    webkit_user_content_manager_add_script(manager, script);
++    webkit_user_script_unref(script);
++    g_message("User script '%s' added (%u URL pattern(s), %s)", path, allow->len - 1,
++              when == WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START ? "document-start" : "document-end");
++}
++
+ static WebKitWebView *
+ cog_launcher_create_view(CogLauncher *self, CogShell *shell)
+ {
+@@ -312,6 +367,13 @@
+         g_clear_pointer(&s_options.filter, webkit_user_content_filter_unref);
+     }
+ 
++    if (s_options.user_scripts) {
++        WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(web_view);
++        for (char **path = s_options.user_scripts; *path; path++)
++            cog_launcher_add_user_script(manager, *path);
++        g_clear_pointer(&s_options.user_scripts, g_strfreev);
++    }
++
+     g_signal_connect(web_view, "create", G_CALLBACK(on_web_view_create), NULL);
+ 
+     if (platform) {
+@@ -1206,6 +1268,10 @@
+      "Ignore TLS errors (default: disabled).", NULL},
+     {"content-filter", 'F', 0, G_OPTION_ARG_FILENAME, &s_options.filter_path,
+      "Path to content filter JSON rule set (default: none).", "PATH"},
++    {"user-script", '\0', 0, G_OPTION_ARG_FILENAME_ARRAY, &s_options.user_scripts,
++     "Inject a JavaScript file into matching pages; honours userscript @match/@include and @run-at "
++     "headers (repeatable).",
++     "PATH"},
+ #if !COG_USE_WPE2
+     {"enable-sandbox", 's', 0, G_OPTION_ARG_NONE, &s_options.enable_sandbox,
+      "Enable WebProcess sandbox (default: disabled).", NULL},

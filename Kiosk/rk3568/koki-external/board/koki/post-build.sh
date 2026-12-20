@@ -196,4 +196,45 @@ else
     exit 1
 fi
 
+#
+# Platno LAN relay (phone <-> screen.php). Relay/ in the PlatnoControl repo is
+# the only copy of the source: install it from there so the image always runs
+# what is committed. /etc/init.d/S60relay starts it via /usr/sbin/platno-relay.
+#
+RELAY_SRC="$(realpath "${BOARD_DIR}/../../../../../Relay")"
+for f in platno_relay.py mirror.html; do
+    if [ ! -f "${RELAY_SRC}/${f}" ]; then
+        echo "[post-build] ERROR: ${RELAY_SRC}/${f} missing (Platno LAN relay)" >&2
+        exit 1
+    fi
+    install -D -m 0644 "${RELAY_SRC}/${f}" "${TARGET_DIR}/opt/platno-relay/${f}"
+done
+echo "[post-build] Installed the Platno LAN relay from ${RELAY_SRC}."
+
+# Its screen side: the userscript that Tampermonkey runs on the PC kiosk. cog
+# injects it (--user-script, patches/cog) from here; see koki-kiosk.
+US_SRC="$(realpath "${BOARD_DIR}/../../../../../Script")/platno-screen-lan.user.js"
+if [ ! -f "${US_SRC}" ]; then
+    echo "[post-build] ERROR: ${US_SRC} missing (screen side of the LAN relay)" >&2
+    exit 1
+fi
+install -D -m 0644 "${US_SRC}" "${TARGET_DIR}/usr/share/koki-kiosk/userscripts/platno-screen-lan.user.js"
+
+# Mount point of the persistent data partition (p6, see S05data). git keeps no
+# empty directories, so it cannot live in the overlay.
+install -d -m 0755 "${TARGET_DIR}/data"
+
+#
+# SSH: root has no password, so sshd (PermitRootLogin prohibit-password, the
+# OpenSSH default) only lets in keys. They come from board/koki/authorized_keys,
+# which is local to each build host and kept out of git.
+#
+if [ -f "${BOARD_DIR}/authorized_keys" ]; then
+    install -d -m 0700 "${TARGET_DIR}/root/.ssh"
+    install -m 0600 "${BOARD_DIR}/authorized_keys" "${TARGET_DIR}/root/.ssh/authorized_keys"
+    echo "[post-build] Installed /root/.ssh/authorized_keys ($(grep -c . "${BOARD_DIR}/authorized_keys") keys)."
+else
+    echo "[post-build] WARNING: no ${BOARD_DIR}/authorized_keys - nobody can log in over SSH." >&2
+fi
+
 echo "[post-build] KoKi rootfs ready (boot via U-Boot A/B SquashFS slots)."

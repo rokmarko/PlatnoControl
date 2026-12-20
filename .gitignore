@@ -14,3 +14,4 @@ output-*/
 rkbin/
 buildroot-*.tar.gz
 Kiosk/rk3568/factory/
+Kiosk/rk3568/koki-external/board/koki/authorized_keys
