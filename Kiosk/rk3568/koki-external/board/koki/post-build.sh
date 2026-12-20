@@ -220,6 +220,14 @@ if [ ! -f "${US_SRC}" ]; then
 fi
 install -D -m 0644 "${US_SRC}" "${TARGET_DIR}/usr/share/koki-kiosk/userscripts/platno-screen-lan.user.js"
 
+# Boot splash (board/koki/splash, made by make-splash.py), unpacked for
+# fbsplash (S00splash), which reads only raw PPM.
+SPLASH_DIR="${BOARD_DIR}/splash"
+for lines in 2160 1080; do
+    gunzip -c "${SPLASH_DIR}/splash-${lines}.ppm.gz" > "${TARGET_DIR}/usr/share/koki-kiosk/splash-${lines}.ppm"
+    chmod 0644 "${TARGET_DIR}/usr/share/koki-kiosk/splash-${lines}.ppm"
+done
+
 # Mount point of the persistent data partition (p6, see S05data). git keeps no
 # empty directories, so it cannot live in the overlay.
 install -d -m 0755 "${TARGET_DIR}/data"

@@ -1,0 +1,35 @@
+#!/bin/sh
+#
+# Boot splash on HDMI, first thing in boot: busybox fbsplash draws the KoKi
+# image on the kernel's fbdev framebuffer (/dev/fb0), centred on black. It
+# stays until cog (gles renderer) takes over the display with the kiosk page.
+# fbsplash cannot scale, so the largest pre-scaled image that fits the
+# framebuffer is used (board/koki/splash).
+#
+
+DIR=/usr/share/koki-kiosk
+FB=/sys/class/graphics/fb0
+
+case "$1" in
+  start)
+	[ -r "$FB/virtual_size" ] || exit 0
+	IFS=, read -r W H < "$FB/virtual_size"
+	IMG=
+	for lines in 2160 1080; do
+		[ "$H" -ge "$lines" ] && [ -r "$DIR/splash-$lines.ppm" ] && { IMG=$DIR/splash-$lines.ppm; break; }
+	done
+	[ -n "$IMG" ] || exit 0
+	# PPM header: "P6\n<w> <h>\n255\n"
+	set -- $(head -c 32 "$IMG" | tr '\n' ' ')
+	IW=$2 IH=$3
+	CFG=/run/fbsplash.cfg
+	printf 'IMG_LEFT=%d\nIMG_TOP=%d\n' $(( (W - IW) / 2 )) $(( (H - IH) / 2 )) > "$CFG"
+	# no blinking text cursor over the picture
+	[ -w /sys/class/graphics/fbcon/cursor_blink ] && echo 0 > /sys/class/graphics/fbcon/cursor_blink
+	[ -c /dev/tty1 ] && printf '\033[?25l\033[2J' > /dev/tty1
+	fbsplash -s "$IMG" -i "$CFG"
+	;;
+  stop|restart|reload) ;;
+  *) echo "Usage: $0 {start}"; exit 1 ;;
+esac
+exit 0
