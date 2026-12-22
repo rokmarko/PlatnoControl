@@ -53,6 +53,8 @@ BR2_PACKAGE_MESA3D_OPENGL_ES=y
 BR2_PACKAGE_MESA3D_GBM=y
 # modetest: koki-display reads the HDMI mode in use
 BR2_PACKAGE_LIBDRM_INSTALL_TESTS=y
+# koki-grab: HDMI screenshot (package/koki-grab)
+BR2_PACKAGE_KOKI_GRAB=y
 BR2_PACKAGE_WPEWEBKIT=y
 # TLS for libsoup/WebKit (OpenSSL backend); without it every https:// load
 # fails with "TLS support is not available"

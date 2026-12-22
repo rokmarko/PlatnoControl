@@ -17,7 +17,9 @@
 # ...and against the REAL board on /dev/ttyACM0 (UART2 via the on-board CH342, 1500000 8N1):
 #   ./driver.sh dev '<cmd>' ...      run shell commands over the debug console
 #   ./driver.sh watch [secs]         tail the board console
-#   ./driver.sh screenshot [out.png] grab /dev/fb0 as PNG (fbdev console, not cog)
+#   ./driver.sh screenshot [out.png] what HDMI shows now (koki-grab over SSH),
+#                                    cog's page included; PNG if Pillow is there
+#   ./driver.sh screenshot-fb0 [out.png] grab /dev/fb0 (fbdev console only)
 #   ./driver.sh deploy [--reboot]    DISABLED: slots are now BuildSys roots (p4/p5)
 #   ./driver.sh deploy-modules       replace /lib/modules/<ver> on the board
 #   ./driver.sh push LOCAL REMOTE    copy one file onto the board
@@ -134,7 +136,33 @@ BOARD=(python3 "$HERE/board-console.py")
 
 cmd_dev()        { "${BOARD[@]}" "$@"; }
 cmd_watch()      { "${BOARD[@]}" --watch --timeout "${1:-20}"; }
-cmd_screenshot() { "${BOARD[@]}" --screenshot "${1:-$WORK/panel.png}"; }
+cmd_screenshot_fb0() { "${BOARD[@]}" --screenshot "${1:-$WORK/panel.png}"; }
+
+# The board's global IPv4 addresses, asked over the console (DHCP, the cable
+# may move between eth0 and eth1, and WiFi may be up too). board_ip: the first.
+board_ips() {
+    "${BOARD[@]}" 'ip -4 -o addr show scope global | sed -n "s|.* inet \([0-9.]*\)/.*|\1|p"' \
+        | grep -E '^[0-9]+(\.[0-9]+){3}$'
+}
+board_ip() { board_ips | head -1; }
+
+# koki-grab reads the framebuffer the display controller scans out (cog's
+# buffer while the kiosk runs) and writes PPM to stdout; 6 MB at 1080p, so it
+# comes over SSH, not the console.
+cmd_screenshot() {
+    local out="${1:-$WORK/screen.png}" bip ppm
+    bip=$(board_ip)
+    [ -n "$bip" ] || { echo "screenshot: board has no IPv4 address" >&2; return 1; }
+    ppm="${out%.*}.ppm"
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "root@$bip" koki-grab - > "$ppm" || return 1
+    if [ "${out##*.}" = ppm ]; then
+        echo "[screenshot] $ppm"
+    elif python3 -I -c 'import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])' "$ppm" "$out" 2>/dev/null; then
+        rm -f "$ppm"; echo "[screenshot] $out"
+    else
+        echo "[screenshot] $ppm (no Pillow for PNG)"
+    fi
+}
 cmd_reboot()     { "${BOARD[@]}" --reboot; }
 
 # The board pulls over HTTP from a server board-deploy.py runs for the call;
@@ -173,9 +201,9 @@ cmd_sync() {
     done
     [ -f "$img" ] || { echo "sync: $img missing - build first" >&2; return 1; }
 
-    local bip hip
-    bip=$("${BOARD[@]}" 'ip -4 -o addr show scope global | sed -n "1s|.* inet \([0-9.]*\)/.*|\1|p"' \
-          | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -1)
+    local bip hip bips
+    bips=$(board_ips | tr '\n' ' ')
+    bip=${bips%% *}
     [ -n "$bip" ] || { echo "sync: board has no IPv4 address" >&2; return 1; }
     hip=$(ip -4 route get "$bip" | sed -n 's/.* src \([0-9.]*\).*/\1/p')
     echo "[sync] board $bip, host $hip"
@@ -192,7 +220,7 @@ use chroot = no
 [koki]
     path = $stage
     read only = yes
-    hosts allow = $bip
+    hosts allow = $bips
 CONF
     rsync --daemon --no-detach --config="$WORK/rsyncd.conf" --address="$hip" \
           --port=$SYNC_PORT --log-file="$WORK/rsyncd.log" &
@@ -288,6 +316,7 @@ case "${1:-}" in
     dev)            shift; cmd_dev "$@" ;;
     watch)          shift; cmd_watch "$@" ;;
     screenshot)     shift; cmd_screenshot "$@" ;;
+    screenshot-fb0) shift; cmd_screenshot_fb0 "$@" ;;
     deploy)         shift; cmd_deploy "$@" ;;
     deploy-modules) shift; cmd_deploy_modules "$@" ;;
     push)           shift; cmd_push "$@" ;;

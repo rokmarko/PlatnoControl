@@ -1,0 +1,7 @@
+config BR2_PACKAGE_KOKI_GRAB
+	bool "koki-grab"
+	select BR2_PACKAGE_LIBDRM
+	help
+	  Screenshot of the HDMI output: reads the framebuffer the display
+	  controller scans out right now (cog's buffer while the kiosk
+	  runs) and writes it as PPM. koki-grab [FILE|-]

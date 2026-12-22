@@ -148,9 +148,14 @@ replaced by rename, so running programs keep the old copy: restart what changed
 (`/etc/init.d/S95kiosk restart` for the browser) or reboot (needed for a new
 kernel/DTB in `/boot/image.itb` and for modules).
 
-`screenshot` reads `/dev/fb0`, which shows only the fbdev console: cog renders
-on its own KMS plane, so it does not capture the kiosk page. Use `koki-display`
-to check the mode, and look at the monitor.
+`screenshot [out.png]` captures what the HDMI output shows right now, the
+kiosk page included: it runs `koki-grab` on the board (package/koki-grab), which
+reads the framebuffer the display controller scans out on the primary plane,
+and pulls the PPM over SSH (board address found over the console). On the
+board itself, `koki-grab [FILE|-]` writes `/tmp/screen.ppm` by default; about
+0.9 s at 1080p, cog keeps running. It needs a linear buffer (cog's `gles`
+renderer gives one) and says so if the buffer is tiled. `screenshot-fb0` reads
+`/dev/fb0` instead, which only holds the fbdev console and the boot logo.
 
 `dev` prints one block per command:
 
