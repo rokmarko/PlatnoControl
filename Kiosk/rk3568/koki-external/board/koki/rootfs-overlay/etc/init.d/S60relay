@@ -10,7 +10,12 @@ case "$1" in
   stop)
     echo "Stopping platno-relay"
     start-stop-daemon -K -p $PIDFILE 2>/dev/null; rm -f $PIDFILE
-    pkill -f /opt/platno-relay/platno_relay.py 2>/dev/null
+    # The supervisor's python child keeps the port; busybox here has no pkill.
+    for p in /proc/[0-9]*; do
+        case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in
+            *platno_relay.py*) kill ${p#/proc/} 2>/dev/null ;;
+        esac
+    done
     ;;
   restart|reload) "$0" stop; sleep 1; "$0" start ;;
   *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
