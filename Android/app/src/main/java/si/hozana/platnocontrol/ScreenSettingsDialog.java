@@ -168,6 +168,7 @@ final class ScreenSettingsDialog {
         addCheck(col, "caps", R.string.ss_caps);
         addCheck(col, "showChords", R.string.ss_show_chords);
         addCheck(col, "blankBlack", R.string.ss_blank_black);
+        addSlider(col, "scrollMs", R.string.ss_scroll_ms, "ms", 0, 2000, 50);
 
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(col);
@@ -203,6 +204,12 @@ final class ScreenSettingsDialog {
 
     private void addSlider(LinearLayout col, final String key, final int labelRes, final String unit,
                            int defMin, int defMax) {
+        addSlider(col, key, labelRes, unit, defMin, defMax, 1);
+    }
+
+    /** A slider that moves in steps of {@code step} (the screen's limits stay as they are). */
+    private void addSlider(LinearLayout col, final String key, final int labelRes, final String unit,
+                           int defMin, int defMax, final int step) {
         if (!original.has(key)) {
             return;
         }
@@ -219,14 +226,16 @@ final class ScreenSettingsDialog {
         final String name = activity.getString(labelRes);
         t.setText(name + ": " + value + " " + unit);
         SeekBar bar = new SeekBar(activity);
-        bar.setMax(max - min);
-        bar.setProgress(value - min);
+        final int hi = max;
+        bar.setMax((max - min + step - 1) / step);
+        bar.setProgress(Math.round((value - min) / (float) step));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
-                t.setText(name + ": " + (lo + p) + " " + unit);
+                int v = Math.min(hi, lo + p * step);
+                t.setText(name + ": " + v + " " + unit);
                 if (fromUser) {
-                    change(key, lo + p);
+                    change(key, v);
                 }
             }
 

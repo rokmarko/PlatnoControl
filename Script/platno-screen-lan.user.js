@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Platno - screen (LAN link + remote poller)
 // @namespace    https://platno.hozana.si/
-// @version      2.2.0
+// @version      2.4.0
 // @description  Receives remote commands directly over the local LAN (via the platno_relay.py daemon on this PC) and pushes a live DOM mirror of the screen to the phone, which can also edit the screen's display settings. Keeps its own server poll loop as a fallback (1 s for 15 min, then 4 s); commands already received over the LAN are not executed a second time when the server echoes them. The screen always starts empty.
 // @match        https://platno.hozana.si/screen.php*
 // @run-at       document-start
@@ -59,6 +59,12 @@
     const SCROLL_MIN_MS   = 50;                    // scroll positions are sent separately, more often
     const IMG_MAX_PX      = 1280;                  // images are inlined (downscaled) so the phone needs no login
     const IMG_CACHE_MAX   = 30;
+
+    // Lyrics scroll speed (replaces the page's smoothScrollTo, see "Scroll speed" below)
+    const SCROLL_OVERRIDE = !/[?&]scroll=native\b/.test(location.search);   // screen.php?scroll=native keeps the browser's
+    const SCROLL_MS       = 500;                   // duration of one scroll step (stanza/page), any distance
+    const SCROLL_MS_KEY   = 'platno_scroll_ms';    // localStorage override of SCROLL_MS (the phone's settings set it)
+    const SCROLL_MS_MAX   = 2000;
 
     // ---------------- Start empty ----------------
     // The page re-shows the last song after a reload (restoreLastContent reads this key).
@@ -186,6 +192,7 @@
         if (typeof loadSettings !== 'function') return null;
         const all = loadSettings(), out = {};
         for (const k in EDITABLE) out[k] = all[k];
+        if (SCROLL_OVERRIDE) out.scrollMs = scrollMs();   // ours, not the page's (localStorage SCROLL_MS_KEY)
         return out;
     }
 
@@ -198,6 +205,7 @@
             const el = EDITABLE[k].kind === 'range' && document.getElementById(EDITABLE[k].id);
             if (el) limits[k] = [Number(el.min), Number(el.max)];
         }
+        if (SCROLL_OVERRIDE) limits.scrollMs = [0, SCROLL_MS_MAX];
         const fontSel = document.getElementById(EDITABLE.fontFamily.id);
         const fonts = fontSel ? Array.from(fontSel.options).map(o => [o.value, o.text]) : [];
         const bgModes = Array.from(document.querySelectorAll('input[name="bg-mode"]')).map(r => {
@@ -246,6 +254,10 @@
         const cur = currentSettings() || {};
         let ok = true;
         for (const k of Object.keys(patch)) {
+            if (k === 'scrollMs' && SCROLL_OVERRIDE) {
+                if (!setScrollMs(patch[k])) ok = false;
+                continue;
+            }
             if (!EDITABLE[k] || patch[k] === cur[k]) continue;
             if (!setOne(k, patch[k])) ok = false;
         }
@@ -661,7 +673,79 @@
         scheduleMirror(true);
     }
 
+    // ---------------- Scroll speed ----------------
+    // platno.js scrolls the lyrics with smoothScrollTo(wrap, y), i.e. wrap.scrollTo({behavior:
+    // 'smooth'}), whose speed is the browser's own and can't be set. It is a global function
+    // declaration, so replacing window.smoothScrollTo changes every caller. This one animates
+    // scrollTop itself over SCROLL_MS. Override per screen without editing the script:
+    //   localStorage.setItem('platno_scroll_ms', '800')   (0 = jump, removeItem = default)
+    // Keeps the original's contract: clamps y, records pendingScroll, returns the clamped top.
+    function scrollMs() {
+        let v = NaN;
+        try { v = parseFloat(localStorage.getItem(SCROLL_MS_KEY)); } catch (e) { /* storage unavailable */ }
+        return isFinite(v) && v >= 0 ? Math.min(Math.round(v), SCROLL_MS_MAX) : SCROLL_MS;
+    }
+
+    // From the phone's settings editor ("scrollMs" in a settings patch).
+    function setScrollMs(value) {
+        const n = Math.round(Number(value));
+        if (!isFinite(n)) return false;
+        try { localStorage.setItem(SCROLL_MS_KEY, String(Math.max(0, Math.min(SCROLL_MS_MAX, n)))); }
+        catch (e) { return false; }
+        return true;
+    }
+
+    const scrollAnims = new WeakMap();            // wrap -> running animation
+    function ease(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }   // in-out cubic
+
+    function timedScrollTo(wrap, y) {
+        const maxY = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
+        const top  = Math.min(maxY, Math.max(0, Math.round(y)));
+        const mark = function () {
+            if (typeof pendingScroll !== 'undefined') pendingScroll = { y: top, t: Date.now() };
+        };
+        mark();
+        const prev = scrollAnims.get(wrap);
+        if (prev) prev.cancelled = true;
+        const ms = scrollMs(), from = wrap.scrollTop;
+        if (ms === 0 || Math.abs(top - from) < 1) {
+            scrollAnims.delete(wrap);
+            wrap.scrollTo({ top: top, behavior: 'instant' });
+            return top;
+        }
+        const anim = { cancelled: false, last: from };
+        scrollAnims.set(wrap, anim);
+        const start = performance.now();
+        requestAnimationFrame(function step(now) {
+            if (anim.cancelled) return;
+            // Someone else moved it (new song resets scrollTop, mouse wheel, ...): stop here.
+            if (Math.abs(wrap.scrollTop - anim.last) > 2 || !wrap.isConnected) { scrollAnims.delete(wrap); return; }
+            const t = Math.min(1, (now - start) / ms);
+            const pos = Math.round(from + (top - from) * ease(t));
+            wrap.scrollTo({ top: pos, behavior: 'instant' });
+            anim.last = wrap.scrollTop;           // may be clamped if the content shrank meanwhile
+            mark();                               // effectiveScrollTop trusts the target only 450 ms
+            if (t < 1) requestAnimationFrame(step); else scrollAnims.delete(wrap);
+        });
+        return top;
+    }
+
+    function installScrollSpeed() {
+        if (window.smoothScrollTo === timedScrollTo) return true;
+        if (typeof window.smoothScrollTo !== 'function') return false;
+        window.smoothScrollTo = timedScrollTo;
+        log('smoothScrollTo replaced, ms =', scrollMs());
+        return true;
+    }
+
     // ---------------- Start ----------------
+    if (SCROLL_OVERRIDE && !installScrollSpeed()) {
+        const t0 = Date.now();
+        const scrollWatcher = setInterval(function () {
+            if (installScrollSpeed() || Date.now() - t0 > START_TIMEOUT_MS) clearInterval(scrollWatcher);
+        }, 50);
+    }
+
     if (pendingClose) {
         // Any real input before the page's auto-opened search appears means the user is in charge.
         ['keydown', 'pointerdown', 'touchstart'].forEach(function (ev) {

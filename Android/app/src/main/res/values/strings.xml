@@ -41,4 +41,5 @@
     <string name="ss_caps">Velike črke</string>
     <string name="ss_show_chords">Prikaži akorde</string>
     <string name="ss_blank_black">Popolnoma črn prazen zaslon</string>
+    <string name="ss_scroll_ms">Trajanje pomika besedila (0 = skok)</string>
 </resources>
