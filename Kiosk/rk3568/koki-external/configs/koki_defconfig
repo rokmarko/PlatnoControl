@@ -65,6 +65,9 @@ BR2_PACKAGE_COG=y
 # BR2_PACKAGE_COG_PLATFORM_FDO is not set
 BR2_PACKAGE_COG_PLATFORM_DRM=y
 BR2_PACKAGE_COG_PROGRAMS_HOME_URI="https://platno.hozana.si/screen.php"
+# XKB keymap data for libxkbcommon: without /usr/share/X11/xkb cog-drm cannot
+# compile a keymap and drops every key from USB HID keyboards (e.g. Kliky).
+BR2_PACKAGE_XKEYBOARD_CONFIG=y
 BR2_PACKAGE_DEJAVU=y
 # Python for the Platno LAN relay (/opt/platno-relay, from ../../Relay)
 BR2_PACKAGE_PYTHON3=y
