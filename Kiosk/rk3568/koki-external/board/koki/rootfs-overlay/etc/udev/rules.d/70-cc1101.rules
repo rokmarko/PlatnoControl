@@ -1,0 +1,5 @@
+# CC1101 433 MHz radio on SPI2 (rk3568-koki.dts, node radio@0, compatible
+# "ti,cc1101"). No kernel driver claims it and spidev's match table has no
+# entry for it, so hand it to spidev by driver_override -> /dev/spidev2.0,
+# used by /usr/bin/somfy (Somfy RTS remote for the projection screen).
+ACTION=="add", SUBSYSTEM=="spi", ATTR{modalias}=="spi:cc1101", ATTR{driver_override}="spidev", RUN+="/bin/sh -c 'echo %k > /sys/bus/spi/drivers_probe'"

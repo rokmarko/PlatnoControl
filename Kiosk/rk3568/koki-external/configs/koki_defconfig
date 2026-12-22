@@ -71,6 +71,9 @@ BR2_PACKAGE_XKEYBOARD_CONFIG=y
 BR2_PACKAGE_DEJAVU=y
 # Python for the Platno LAN relay (/opt/platno-relay, from ../../Relay)
 BR2_PACKAGE_PYTHON3=y
+# Somfy RTS remote (/usr/bin/somfy, CC1101 on /dev/spidev2.0 + GPIO lines)
+BR2_PACKAGE_PYTHON_SPIDEV=y
+BR2_PACKAGE_PYTHON_GPIOD=y
 BR2_PACKAGE_QT5=y
 BR2_PACKAGE_QT5BASE_WIDGETS=y
 BR2_PACKAGE_QT5BASE_EGLFS=y

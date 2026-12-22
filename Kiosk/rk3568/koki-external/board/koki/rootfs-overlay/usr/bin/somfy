@@ -1,0 +1,52 @@
+#!/bin/sh
+# Somfy RTS remote for the projection screen: KoKi wiring for somfy_rts.py.
+#
+#   somfy down|up|my|prog [options]   send a command (my = stop)
+#   somfy rx [--pair] [options]       decode frames from a real remote
+#   somfy selftest
+#
+# First use: hold PROG on the screen's real remote until it jogs, then within
+# 2 minutes run `somfy prog --new-remote` (once: it creates a new address).
+# See Somfy/README.md in the PlatnoControl repo.
+#
+# CC1101 on /dev/spidev2.0 (70-cc1101.rules). Data pins (rk3568-koki.dts):
+#   TX  GPIO4_D2 -> GDO0   gpio4 (fe770000) line 26
+#   RX  GPIO0_C6 <- GDO2   gpio0 (fdd60000) line 22  (PWM7_IR pin)
+# The state file holds the rolling code: it must survive reboots and updates.
+SCRIPT=/opt/somfy/somfy_rts.py
+STATE=/data/somfy/somfy_remote.json
+
+# /dev/gpiochipN of a GPIO bank, from its register address (N is probe order).
+chip() {
+    for d in /sys/bus/platform/devices/$1.gpio/gpiochip*; do
+        [ -e "$d" ] && { echo "/dev/${d##*/}"; return 0; }
+    done
+    echo "somfy: no gpiochip for $1.gpio" >&2
+    exit 1
+}
+
+state_dir() {
+    if ! grep -q " /data " /proc/mounts; then
+        echo "somfy: /data is not mounted; the rolling code would be lost" >&2
+        exit 1
+    fi
+    mkdir -p "${STATE%/*}"
+}
+
+cmd="$1"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  up|down|my|stop|prog)
+    state_dir
+    exec python3 "$SCRIPT" tx "$cmd" --spi-bus 2 --spi-dev 0 \
+        --chip "$(chip fe770000)" --pin 26 --state "$STATE" "$@" ;;
+  rx)
+    state_dir
+    exec python3 "$SCRIPT" rx --spi-bus 2 --spi-dev 0 --gdo 2 \
+        --chip "$(chip fdd60000)" --pin 22 --state "$STATE" "$@" ;;
+  selftest)
+    exec python3 "$SCRIPT" selftest ;;
+  *)
+    sed -n '2,9s/^# \{0,1\}//p' "$0" >&2
+    exit 1 ;;
+esac

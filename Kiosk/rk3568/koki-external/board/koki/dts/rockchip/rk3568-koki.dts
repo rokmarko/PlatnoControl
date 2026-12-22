@@ -6,7 +6,8 @@
  * (MYC-LR3568 SOM, see my3568.dtsi).
  *
  * Enabled: HDMI out (the only display), both gigabit ethernet ports, SD card,
- * USB 2.0/3.0, AP6256 WiFi + Bluetooth, the two LEDs.
+ * USB 2.0/3.0, AP6256 WiFi + Bluetooth, the two LEDs, a CC1101 433 MHz radio
+ * on SPI2 (Somfy RTS remote for the projection screen).
  * Not described, so left off: LVDS, MIPI DSI/CSI, eDP, PCIe, SATA, CAN, analog
  * audio, cameras and the extra UARTs of the expansion headers.
  *
@@ -363,6 +364,36 @@
 	};
 };
 
+/* ---- CC1101 433 MHz radio: Somfy RTS remote for the projection screen ---- */
+
+/*
+ * SPI2 on its M1 pins (3.3 V, vccio5/vccio7): CLK GPIO3_A0, MOSI GPIO2_D6,
+ * MISO GPIO2_D7, CS0 GPIO2_D5. The CC1101 runs OOK in asynchronous serial
+ * mode, so the on-air bits do not go over SPI but over two plain GPIOs,
+ * driven from user space by somfy_rts.py (Somfy/ in the PlatnoControl repo):
+ *
+ *   GPIO4_D2           -> CC1101 GDO0  TX data   (gpio4 line 26)
+ *   GPIO0_C6 (PWM7_IR) <- CC1101 GDO2  RX data   (gpio0 line 22)
+ *
+ * There is no CC1101 kernel driver and spidev has no entry for it, so the
+ * udev rule 70-cc1101.rules binds spidev by driver_override: /dev/spidev2.0.
+ */
+&spi2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi2m1_cs0 &spi2m1_pins>;
+	num-cs = <1>;
+	status = "okay";
+
+	cc1101: radio@0 {
+		compatible = "ti,cc1101";
+		reg = <0>;
+		/* 10 MHz max for single accesses, 6.5 MHz for bursts */
+		spi-max-frequency = <5000000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cc1101_gdo0 &cc1101_gdo2>;
+	};
+};
+
 /* ---- USB ---------------------------------------------------------------- */
 
 /* USB 3.0 OTG port (combphy0) */
@@ -431,6 +462,18 @@
 /* ---- pins --------------------------------------------------------------- */
 
 &pinctrl {
+	cc1101 {
+		/* TX data into the radio: pulled low, so no carrier while unused. */
+		cc1101_gdo0: cc1101-gdo0 {
+			rockchip,pins = <4 RK_PD2 RK_FUNC_GPIO &pcfg_pull_down>;
+		};
+
+		/* RX data out of the radio (push-pull). */
+		cc1101_gdo2: cc1101-gdo2 {
+			rockchip,pins = <0 RK_PC6 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
 	bt {
 		bt_enable_h: bt-enable-h {
 			rockchip,pins = <2 RK_PC1 RK_FUNC_GPIO &pcfg_pull_none>;

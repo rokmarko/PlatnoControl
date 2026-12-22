@@ -25,6 +25,28 @@ GPIO numbers are line offsets on `--chip` (default `/dev/gpiochip0`).
 
 Python modules: `spidev`, `gpiod` (libgpiod v2 bindings). `pigpio` is only for RX on a Raspberry Pi.
 
+## On KoKi (the RK3568 kiosk)
+
+The KoKi image ships the script as `/opt/somfy/somfy_rts.py` and the wrapper `/usr/bin/somfy`, which
+fills in the board's wiring and keeps the state file in `/data/somfy/` (it survives updates):
+
+| CC1101 | KoKi (MYD-LR3568) |
+|---|---|
+| SCLK / MOSI / MISO / CSN | SPI2 M1: GPIO3_A0 / GPIO2_D6 / GPIO2_D7 / GPIO2_D5 (SPI2_CS0_M1), `/dev/spidev2.0` |
+| GDO0 (TX data) | GPIO4_D2 (gpio4 line 26) |
+| GDO2 (RX data) | GPIO0_C6, the PWM7_IR pin (gpio0 line 22) |
+
+```sh
+somfy prog --new-remote     # pair, once (see below)
+somfy down                  # lower the screen
+somfy up                    # raise it
+somfy my                    # stop
+somfy rx                    # watch a real remote
+```
+
+Device tree: `Kiosk/rk3568/koki-external/board/koki/dts/rockchip/rk3568-koki.dts`. spidev is bound to the
+`ti,cc1101` node by the udev rule `/etc/udev/rules.d/70-cc1101.rules`.
+
 ## Pairing a new virtual remote (recommended)
 
 Somfy uses a rolling code. If you copy the address of the physical remote, the motor's counter
@@ -35,7 +57,7 @@ jumps ahead and the physical remote may stop working. Create a separate virtual 
 2. Within about 2 minutes, run:
 
    ```sh
-   sudo ./somfy_rts.py tx --new-remote prog
+   sudo ./somfy_rts.py tx --new-remote prog     # on KoKi: somfy prog --new-remote
    ```
 
    The screen jogs again: the virtual remote is now paired.

@@ -211,6 +211,16 @@ for f in platno_relay.py mirror.html; do
 done
 echo "[post-build] Installed the Platno LAN relay from ${RELAY_SRC}."
 
+# Somfy RTS remote for the projection screen (CC1101 on SPI2, see
+# rk3568-koki.dts). Same idea: Somfy/ in the repo is the only copy of the
+# script; /usr/bin/somfy (overlay) runs it with KoKi's SPI bus and GPIOs.
+SOMFY_SRC="$(realpath "${BOARD_DIR}/../../../../../Somfy")/somfy_rts.py"
+if [ ! -f "${SOMFY_SRC}" ]; then
+    echo "[post-build] ERROR: ${SOMFY_SRC} missing (Somfy RTS remote)" >&2
+    exit 1
+fi
+install -D -m 0755 "${SOMFY_SRC}" "${TARGET_DIR}/opt/somfy/somfy_rts.py"
+
 # Its screen side: the userscript that Tampermonkey runs on the PC kiosk. cog
 # injects it (--user-script, patches/cog) from here; see koki-kiosk.
 US_SRC="$(realpath "${BOARD_DIR}/../../../../../Script")/platno-screen-lan.user.js"
