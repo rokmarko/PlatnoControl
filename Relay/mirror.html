@@ -163,6 +163,11 @@
         if (window.PlatnoLan && window.PlatnoLan.setConnected) {
             try { window.PlatnoLan.setConnected(!!(connected && screenUp)); } catch (e) { /* bridge gone */ }
         }
+        // The app reloads the whole preview when the relay stays unreachable (its watchdog);
+        // a missing screen.php is not a reason for that, so tell it the two apart.
+        if (window.PlatnoLan && window.PlatnoLan.setRelayUp) {
+            try { window.PlatnoLan.setRelayUp(!!connected); } catch (e) { /* older app */ }
+        }
     }
 
     // ------------------------------------------------------------ connection
@@ -201,10 +206,24 @@
         showStatus();
     }
 
+    // A WebSocket that never opens (Wi-Fi switched, phone woke from a freeze, packets to the
+    // kiosk dropped) can sit in CONNECTING for minutes before onclose: give up on it sooner.
+    var CONNECT_TIMEOUT_MS = 5000, connectTimer = null, retryTimer = null;
+
     function connect() {
+        clearTimeout(retryTimer); retryTimer = null;
         ready = false;
-        try { ws = new WebSocket(WS_URL); } catch (e) { return retry(); }
+        try { ws = new WebSocket(WS_URL); } catch (e) { ws = null; relayFailed = true; showStatus(); return retry(); }
+        var self = ws;
+        clearTimeout(connectTimer);
+        connectTimer = setTimeout(function () {
+            if (ws === self && self.readyState === 0) {
+                console.warn('[mirror] connect timed out');
+                drop(self);
+            }
+        }, CONNECT_TIMEOUT_MS);
         ws.onopen = function () {
+            clearTimeout(connectTimer);
             backoff = BACKOFF_MIN_MS;
             lastRx = Date.now();
             ws.send(JSON.stringify({ type: 'hello', role: 'phone', token: TOKEN }));
@@ -217,21 +236,40 @@
             var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
             if (m && typeof m === 'object') onMessage(m);
         };
-        ws.onclose = function () {
-            ws = null; ready = false; screenUp = false; relayFailed = true;
-            showStatus(); retry();
-        };
+        ws.onclose = function () { if (ws === self) drop(self); };
         ws.onerror = function () { /* onclose follows */ };
     }
 
+    // Forget this socket now (its own onclose may come much later or never) and retry.
+    function drop(sock) {
+        clearTimeout(connectTimer);
+        sock.onopen = sock.onmessage = sock.onclose = sock.onerror = null;
+        try { sock.close(); } catch (e) { /* already closing */ }
+        if (ws === sock) ws = null;
+        ready = false; screenUp = false; relayFailed = true;
+        showStatus(); retry();
+    }
+
     function retry() {
-        setTimeout(connect, backoff);
+        if (retryTimer) return;
+        retryTimer = setTimeout(connect, backoff);
         backoff = Math.min(backoff * 2, BACKOFF_MAX_MS);
     }
 
+    // Back on the network / back on screen: try at once instead of waiting out the backoff.
+    function reconnectNow() {
+        if (ws && ws.readyState === 1) return;
+        if (ws) { drop(ws); }
+        clearTimeout(retryTimer); retryTimer = null;
+        backoff = BACKOFF_MIN_MS;
+        connect();
+    }
+    window.addEventListener('online', reconnectNow);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) reconnectNow(); });
+
     setInterval(function () {
         if (!ws || ws.readyState !== 1) return;
-        if (Date.now() - lastRx > DEAD_MS) { ws.close(); return; }   // silent link: start over
+        if (Date.now() - lastRx > DEAD_MS) { drop(ws); return; }    // silent link: start over
         ws.send(JSON.stringify({ type: 'ping', t: Date.now() }));
     }, PING_MS);
 

@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.util.Log;
 import android.util.TypedValue;
@@ -99,6 +100,9 @@ public class MainActivity extends Activity {
     private static final int PROBE_TIMEOUT_MS = 4000;
     /** How long the preview page may take to load once the port answers. */
     private static final long PAGE_TIMEOUT_MS = 15000;
+    /** Mirror mode: reload the preview when the relay has been unreachable this long. */
+    private static final long MIRROR_STALE_MS = 15000;
+    private static final long MIRROR_WATCH_MS = 3000;
     private static final float MIN_SCALE = 1.0f;
     private static final float MAX_SCALE = 3.0f;
     private static final int SCALE_STEPS = 200; // 0.01 per step
@@ -134,6 +138,10 @@ public class MainActivity extends Activity {
     private JSONObject screenSettings;
     /** mirror.html reports phone, relay and screen.php all connected. */
     private boolean lanConnected;
+    /** mirror.html's WebSocket to the relay is open; null while the page doesn't report it (older relay). */
+    private Boolean relayUp;
+    /** Last time the mirror watchdog saw the link fine (or the preview (re)started). */
+    private long mirrorOkAt;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     /** Background thread for the TCP reachability check (no network on the UI thread). */
@@ -147,6 +155,30 @@ public class MainActivity extends Activity {
     /** The preview page loaded; from here on the page itself reports its connection state. */
     private boolean previewShown;
     private final Runnable vncRetry = () -> probePreview(previewGen);
+    /**
+     * mirror.html reconnects on its own, but it can get stuck (a page frozen in the background,
+     * a socket that never opens, a page that died). Once the relay has been unreachable for
+     * {@link #MIRROR_STALE_MS} this restarts the whole preview, whose TCP probe then keeps
+     * retrying until the kiosk answers. A missing screen.php (relay up) is not a reason.
+     */
+    private final Runnable mirrorWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (!previewShown || !isMirrorMode()) {
+                return;
+            }
+            boolean ok = relayUp != null ? relayUp : lanConnected;
+            long now = SystemClock.elapsedRealtime();
+            if (ok) {
+                mirrorOkAt = now;
+            } else if (now - mirrorOkAt >= MIRROR_STALE_MS) {
+                Log.i(TAG, "mirror: relay unreachable for " + (now - mirrorOkAt) + " ms, reloading preview");
+                loadPreview();
+                return;
+            }
+            handler.postDelayed(this, MIRROR_WATCH_MS);
+        }
+    };
     private final Runnable pageTimeout = () -> {
         if (pageLoading) {
             vncView.stopLoading();
@@ -391,6 +423,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setRelayUp(boolean up) {
+            handler.post(() -> relayUp = up);
+        }
+
+        @JavascriptInterface
         public void settings(String json) {
             if (json == null || json.length() > 65536) {
                 return;
@@ -530,6 +567,7 @@ public class MainActivity extends Activity {
                     pageLoading = false;
                     previewShown = true;
                     handler.removeCallbacks(pageTimeout);
+                    startMirrorWatchdog();
                     statusOverlay.setVisibility(View.GONE);
                 }
             }
@@ -648,6 +686,7 @@ public class MainActivity extends Activity {
         previewAttempts = 0;
         previewShown = false;
         lanConnected = false;
+        relayUp = null;
         screenSettings = null;
         updateScreenSettingsButton();
         applyVncScale();
@@ -660,8 +699,18 @@ public class MainActivity extends Activity {
         probePreview(previewGen);
     }
 
+    /** Watches the loaded mirror page's link (mirror mode only), counting from now. */
+    private void startMirrorWatchdog() {
+        handler.removeCallbacks(mirrorWatchdog);
+        if (previewShown && isMirrorMode()) {
+            mirrorOkAt = SystemClock.elapsedRealtime();
+            handler.postDelayed(mirrorWatchdog, MIRROR_WATCH_MS);
+        }
+    }
+
     /** Cancels pending retries/timeouts and makes in-flight probe results stale. */
     private void stopPreviewChecks() {
+        handler.removeCallbacks(mirrorWatchdog);
         handler.removeCallbacks(vncRetry);
         handler.removeCallbacks(pageTimeout);
         previewGen++;
@@ -941,6 +990,8 @@ public class MainActivity extends Activity {
         remoteView.requestFocus();
         if (!previewShown && !getKioskIp().isEmpty()) {
             loadPreview(); // resume checking for the kiosk
+        } else {
+            startMirrorWatchdog(); // the page gets a fresh grace period to reconnect after a pause
         }
     }
 
@@ -948,6 +999,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         remoteView.onPause();
         vncView.onPause();
+        handler.removeCallbacks(mirrorWatchdog);
         if (!previewShown) {
             stopPreviewChecks(); // don't poll the kiosk in the background
         }
