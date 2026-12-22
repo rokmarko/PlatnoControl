@@ -69,11 +69,16 @@
 		vin-supply = <&vcc5v0_usb>;
 	};
 
-	/* VBUS of the USB 3.0 OTG port, switched by the usb2phy in host mode. */
+	/*
+	 * VBUS of the top USB port (USB 3.0 OTG, combphy0), enabled by
+	 * GPIO4_C0. KoKi only ever hosts on it, so keep it on.
+	 */
 	vcc5v0_otg: regulator-vcc5v0-otg {
 		compatible = "regulator-fixed";
 		regulator-name = "vcc5v0_otg";
 		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
 		gpio = <&gpio4 RK_PC0 GPIO_ACTIVE_HIGH>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&vcc5v0_otg_en>;
@@ -396,8 +401,9 @@
 
 /* ---- USB ---------------------------------------------------------------- */
 
-/* USB 3.0 OTG port (combphy0) */
+/* USB 3.0 OTG port (combphy0), the top port: host only */
 &usb_host0_xhci {
+	dr_mode = "host";
 	status = "okay";
 };
 
@@ -440,8 +446,9 @@
 	status = "okay";
 };
 
+/* phy-supply, not vbus-supply: mainline inno-usb2 ignores vbus-supply. */
 &usb2phy0_otg {
-	vbus-supply = <&vcc5v0_otg>;
+	phy-supply = <&vcc5v0_otg>;
 	status = "okay";
 };
 
