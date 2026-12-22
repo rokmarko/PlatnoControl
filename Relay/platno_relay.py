@@ -34,7 +34,7 @@ PING_EVERY = 15                    # seconds between protocol pings
 IDLE_TIMEOUT = 45                  # drop a peer that sent nothing (not even a pong) for this long
 QUEUE_MAX = 64                     # per-client outgoing queue; a stuck client is dropped
 HELLO_TIMEOUT = 10
-CACHED = ("css", "state", "dom", "scroll")    # replayed to a new phone, in this order
+CACHED = ("css", "state", "settings", "dom", "scroll")    # replayed to a new phone, in this order
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = {"/mirror.html": ("mirror.html", "text/html; charset=utf-8")}
@@ -145,7 +145,7 @@ class Relay:
         self.screen_origins = screen_origins
         self.screen = None
         self.phones = set()
-        self.cache = {}                     # type -> last message (css, dom, state, scroll)
+        self.cache = {}                     # type -> last message (CACHED kinds)
 
     def status(self):
         return {"type": "status", "screen": self.screen is not None}

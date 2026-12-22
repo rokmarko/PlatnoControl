@@ -23,4 +23,22 @@
     <string name="preview_err_refused_vnc">Ni povezave z VNC (vrata %1$d). Poskusi ponovno zagnati računalnik.</string>
     <string name="preview_page_timeout">Stran se ni naložila v %1$d s.</string>
     <string name="preview_page_error">Nalaganje strani ni uspelo: %1$s</string>
+    <string name="ss_open">Nastavitve zaslona</string>
+    <string name="ss_title">Nastavitve zaslona</string>
+    <string name="ss_unavailable">Zaslon ni povezan prek LAN, nastavitev ni mogoče spreminjati.</string>
+    <string name="ss_font_size">Velikost pisave</string>
+    <string name="ss_auto_font">Samodejna velikost pisave (0,5–1,5×)</string>
+    <string name="ss_font">Pisava</string>
+    <string name="ss_text_color">Barva besedila</string>
+    <string name="ss_bg_color">Barva ozadja</string>
+    <string name="ss_color_hint">Oblika #rrggbb</string>
+    <string name="ss_bg_mode">Ozadje, ko ni besedila</string>
+    <string name="ss_no_user_bg">(ni naložene slike)</string>
+    <string name="ss_no_sys_bg">(danes ni slike)</string>
+    <string name="ss_pad_left">Levi rob</string>
+    <string name="ss_pad_right">Desni rob</string>
+    <string name="ss_pad_bottom">Spodnji rob</string>
+    <string name="ss_caps">Velike črke</string>
+    <string name="ss_show_chords">Prikaži akorde</string>
+    <string name="ss_blank_black">Popolnoma črn prazen zaslon</string>
 </resources>

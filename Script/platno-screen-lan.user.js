@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Platno - screen (LAN link + remote poller)
 // @namespace    https://platno.hozana.si/
-// @version      2.1.8
-// @description  Receives remote commands directly over the local LAN (via the platno_relay.py daemon on this PC) and pushes a live DOM mirror of the screen to the phone. Keeps its own server poll loop as a fallback (1 s for 15 min, then 4 s); commands already received over the LAN are not executed a second time when the server echoes them. The screen always starts empty.
+// @version      2.2.0
+// @description  Receives remote commands directly over the local LAN (via the platno_relay.py daemon on this PC) and pushes a live DOM mirror of the screen to the phone, which can also edit the screen's display settings. Keeps its own server poll loop as a fallback (1 s for 15 min, then 4 s); commands already received over the LAN are not executed a second time when the server echoes them. The screen always starts empty.
 // @match        https://platno.hozana.si/screen.php*
 // @run-at       document-start
 // @grant        none
@@ -163,6 +163,96 @@
 
     function normPayload(p) { return String(p == null ? '' : p).trim(); }
 
+    // ---------------- Screen settings (LAN only) ----------------
+    // The phone edits a subset of the page's own settings (localStorage "platno_settings").
+    // Each value is put into the page's settings form and the same event is fired as when a
+    // person edits it, so the page's handler saves, applies and re-flows the text itself.
+    const EDITABLE = {
+        fontSize:      { id: 'set-font-size',      kind: 'range',    ev: 'input'  },
+        fontFamily:    { id: 'set-font-family',    kind: 'select',   ev: 'change' },
+        textColor:     { id: 'set-text-color',     kind: 'color',    ev: 'input'  },
+        bgColor:       { id: 'set-bg-color',       kind: 'color',    ev: 'input'  },
+        paddingLeft:   { id: 'set-padding-left',   kind: 'range',    ev: 'input'  },
+        paddingRight:  { id: 'set-padding-right',  kind: 'range',    ev: 'input'  },
+        paddingBottom: { id: 'set-padding-bottom', kind: 'range',    ev: 'input'  },
+        caps:          { id: 'set-caps',           kind: 'checkbox', ev: 'change' },
+        showChords:    { id: 'set-show-chords',    kind: 'checkbox', ev: 'change' },
+        blankBlack:    { id: 'set-blank-black',    kind: 'checkbox', ev: 'change' },
+        autoFontSize:  { id: 'set-auto-font',      kind: 'checkbox', ev: 'change' },
+        bgMode:        { radio: 'bg-mode',         kind: 'radio',    ev: 'change' }
+    };
+
+    function currentSettings() {
+        if (typeof loadSettings !== 'function') return null;
+        const all = loadSettings(), out = {};
+        for (const k in EDITABLE) out[k] = all[k];
+        return out;
+    }
+
+    // What the phone needs to build its editor: the values plus the form's own limits/choices.
+    function settingsMessage() {
+        const values = currentSettings();
+        if (!values) return null;
+        const limits = {};
+        for (const k in EDITABLE) {
+            const el = EDITABLE[k].kind === 'range' && document.getElementById(EDITABLE[k].id);
+            if (el) limits[k] = [Number(el.min), Number(el.max)];
+        }
+        const fontSel = document.getElementById(EDITABLE.fontFamily.id);
+        const fonts = fontSel ? Array.from(fontSel.options).map(o => [o.value, o.text]) : [];
+        const bgModes = Array.from(document.querySelectorAll('input[name="bg-mode"]')).map(r => {
+            const label = r.closest('label');
+            return [r.value, label ? label.textContent.trim() : r.value];
+        });
+        const P = window.PLATNO || {};
+        return { type: 'settings', values: values, limits: limits, fonts: fonts, bgModes: bgModes,
+                 userBg: !!P.userBgExists, sysBg: !!P.sysBgExists };
+    }
+
+    function setOne(key, value) {
+        const f = EDITABLE[key];
+        let el;
+        if (f.kind === 'radio') {
+            el = document.querySelector('input[name="' + f.radio + '"][value="' + CSS.escape(String(value)) + '"]');
+            if (!el) return false;
+            el.checked = true;
+        } else {
+            el = document.getElementById(f.id);
+            if (!el) return false;
+            if (f.kind === 'checkbox') {
+                el.checked = !!value;
+            } else if (f.kind === 'range') {
+                const n = Math.round(Number(value));
+                if (!isFinite(n)) return false;
+                el.value = String(Math.max(Number(el.min), Math.min(Number(el.max), n)));
+            } else if (f.kind === 'color') {
+                if (!/^#[0-9a-fA-F]{6}$/.test(String(value))) return false;
+                el.value = String(value).toLowerCase();
+            } else if (f.kind === 'select') {
+                if (!Array.from(el.options).some(o => o.value === value)) return false;
+                el.value = value;
+            }
+        }
+        el.dispatchEvent(new Event(f.ev, { bubbles: true }));
+        return true;
+    }
+
+    // payload: JSON object with any of the EDITABLE keys. Only values that differ from the
+    // saved ones are touched (bgMode, for one, also tells the server).
+    function applySettingsPatch(payload) {
+        let patch;
+        try { patch = JSON.parse(payload); } catch (e) { return false; }
+        if (!patch || typeof patch !== 'object') return false;
+        const cur = currentSettings() || {};
+        let ok = true;
+        for (const k of Object.keys(patch)) {
+            if (!EDITABLE[k] || patch[k] === cur[k]) continue;
+            if (!setOne(k, patch[k])) ok = false;
+        }
+        lastSettingsJson = '';                    // always answer with the resulting values
+        return ok;
+    }
+
     // A command came in: everything that follows from that, whichever path it used.
     function runCommand(cmd, source) {
         pendingClose = false;                     // an explicit command always wins over the start tweak
@@ -230,6 +320,9 @@
             log('poll failed', err);
             delay = SLOW_MS;
         }
+        // The page may become ready after the last DOM snapshot (idle screen, nothing moves):
+        // make sure phones get the settings anyway. Sent only when they changed.
+        if (wsReady) sendSettings();
         // Keep a steady cadence: subtract the time the request itself took.
         setTimeout(loop, Math.max(0, delay - (Date.now() - t0)));
     }
@@ -247,6 +340,14 @@
         if (!m.command) return;
         if (!pageReady()) {
             lanQueue.push({ cmd: m, at: Date.now() });
+            return;
+        }
+        if (m.command === 'settings') {           // LAN only: never comes through the server
+            let ok = false;
+            try { ok = applySettingsPatch(m.payload); }
+            catch (err) { console.error('[platno-screen] settings failed', err); }
+            lanSend({ type: ok ? 'ack' : 'nack', id: m.id });
+            scheduleMirror();
             return;
         }
         expectEcho(m);
@@ -309,6 +410,7 @@
 
     // ---------------- DOM mirror ----------------
     let mirrorTimer = null, lastMirrorAt = 0, lastDomJson = '', lastStateJson = '', cssSig = '';
+    let lastSettingsJson = '';
     const imgCache = new Map();                   // absolute src -> data URL ('' while loading)
     // Scrolling changes no DOM, so it is sent as its own small message. Every scrollable element
     // gets a stable id (data-msid) in the snapshot; the scroll message carries their positions.
@@ -318,7 +420,7 @@
 
     function scheduleMirror(now) {
         if (!wsReady) return;
-        if (now) lastDomJson = lastStateJson = lastScrollJson = '';
+        if (now) lastDomJson = lastStateJson = lastScrollJson = lastSettingsJson = '';
         if (mirrorTimer) return;
         const wait = Math.max(0, MIRROR_MIN_MS - (Date.now() - lastMirrorAt));
         mirrorTimer = setTimeout(function () {
@@ -345,6 +447,7 @@
         if (json !== lastDomJson) { lastDomJson = json; lastScrollJson = ''; ws.send(json); }
         sendScroll();
         sendState();
+        sendSettings();
     }
 
     function scheduleScroll() {
@@ -402,6 +505,17 @@
         } catch (e) { return; }
         const json = JSON.stringify(s);
         if (json !== lastStateJson) { lastStateJson = json; lanSend(s); }
+    }
+
+    // Settings change through the page's form, which always changes the DOM, so the mirror's
+    // DOM watch is enough to notice them (from the phone or from the screen's own menu).
+    function sendSettings() {
+        if (!pageReady()) return;
+        let m;
+        try { m = settingsMessage(); } catch (e) { return; }
+        if (!m) return;
+        const json = JSON.stringify(m);
+        if (json !== lastSettingsJson && lanSend(m)) lastSettingsJson = json;
     }
 
     function isHidden(el) {

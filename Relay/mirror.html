@@ -183,6 +183,12 @@
                 if (m.w && m.h && (m.w !== size.w || m.h !== size.h)) { size = { w: m.w, h: m.h }; fit(); }
                 if (css) applyDom();
                 break;
+            case 'settings':
+                // The screen's display settings: the app builds its editor from them.
+                if (window.PlatnoLan && window.PlatnoLan.settings) {
+                    try { window.PlatnoLan.settings(JSON.stringify(m)); } catch (e) { /* bridge gone */ }
+                }
+                return;
             case 'scroll':
                 scroll = m;
                 applyScroll();

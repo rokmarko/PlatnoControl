@@ -72,10 +72,12 @@ forever with back-off (max 15 s), and a reloaded screen re-sends its CSS and DOM
 |---|---|
 | any → relay | `{"type":"hello","role":"screen"\|"phone","token":"…"}` (first frame; token checked for phones only) |
 | phone → screen | `{"type":"command","id":"…","command":"song\|toggle\|page_down\|page_up\|special","payload":"…"}`; same `command`/`payload` as the server's `poll_remote_command` |
+| phone → screen | `{"type":"command","id":"…","command":"settings","payload":"{\"fontSize\":80,…}"}`: LAN only. Payload is a JSON object with any of `fontSize fontFamily textColor bgColor paddingLeft paddingRight paddingBottom caps showChords blankBlack autoFontSize bgMode`; the userscript sets them through screen.php's settings form (same events as a person), so the page saves them in `platno_settings` and re-flows the text |
 | screen → phones | `{"type":"ack"\|"nack","id":"…"}` |
 | screen → phones | `{"type":"css","url":…,"text":…,"links":[…]}` / `{"type":"dom","html":…,"root":{class,style},"body":{class,style},"w":…,"h":…}` / `{"type":"state","song":…,"title":…,…}` |
+| screen → phones | `{"type":"settings","values":{…},"limits":{"fontSize":[20,200],…},"fonts":[[value,label],…],"bgModes":[[value,label],…],"userBg":bool,"sysBg":bool}`: the editable settings, sent on connect and after every change (also ones made on the screen itself) |
 | screen → phones | `{"type":"scroll","y":…,"x":…,"els":{"<msid>":[top,left]}}`: scroll positions, sent separately (≤ every 50 ms) because scrolling changes no DOM; `msid` is the `data-msid` the snapshot puts on every scrollable element |
-| relay → phone | `{"type":"status","screen":true\|false}`; on connect the last css/state/dom/scroll are replayed. Any other screen message is forwarded to the phones as is |
+| relay → phone | `{"type":"status","screen":true\|false}`; on connect the last css/state/settings/dom/scroll are replayed. Any other screen message is forwarded to the phones as is |
 | relay → screen | `{"type":"replaced"}` (another screen.php took over; the old one waits 60 s) |
 | any ↔ relay | `{"type":"ping"}` → `{"type":"pong"}` (app-level keepalive; the relay also sends WS pings) |
 

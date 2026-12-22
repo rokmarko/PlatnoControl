@@ -38,7 +38,9 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -80,6 +82,8 @@ public class MainActivity extends Activity {
     private static final String SHORTCUTS_ASSET = "remote_shortcuts.js";
     private static final String LAN_BRIDGE_ASSET = "lan_bridge.js";
     private static final String LAN_OUT_BRIDGE = "PlatnoLanOut";
+    /** Called by mirror.html in the preview: connection state and the screen's settings. */
+    private static final String MIRROR_BRIDGE = "PlatnoLan";
     private static final int RELAY_PORT = 8765;
     private static final String PREFS = "platno";
     private static final String KEY_KIOSK_IP = "kiosk_ip";
@@ -123,6 +127,13 @@ public class MainActivity extends Activity {
     private LinearLayout statusOverlay;
     private ProgressBar statusSpinner;
     private TextView statusText;
+
+    /** Opens the screen settings editor (mirror mode only). */
+    private ImageButton screenSettingsBtn;
+    /** Last "settings" message from the screen (via mirror.html), null until one arrives. */
+    private JSONObject screenSettings;
+    /** mirror.html reports phone, relay and screen.php all connected. */
+    private boolean lanConnected;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     /** Background thread for the TCP reachability check (no network on the UI thread). */
@@ -276,6 +287,8 @@ public class MainActivity extends Activity {
     private WebView createRemoteView() {
         WebView wv = new WebView(this);
         configure(wv);
+        // remote.php is laid out for its own sizes; the system font scale would enlarge it.
+        wv.getSettings().setTextZoom(100);
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
         wv.setWebChromeClient(new WebChromeClient());
         wv.addJavascriptInterface(new LoginBridge(), LOGIN_BRIDGE);
@@ -367,6 +380,72 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Called by mirror.html (the preview page served by the kiosk relay). */
+    private final class MirrorBridge {
+        @JavascriptInterface
+        public void setConnected(boolean connected) {
+            handler.post(() -> {
+                lanConnected = connected;
+                updateScreenSettingsButton();
+            });
+        }
+
+        @JavascriptInterface
+        public void settings(String json) {
+            if (json == null || json.length() > 65536) {
+                return;
+            }
+            final JSONObject m;
+            try {
+                m = new JSONObject(json);
+            } catch (JSONException e) {
+                return;
+            }
+            handler.post(() -> {
+                screenSettings = m;
+                updateScreenSettingsButton();
+            });
+        }
+    }
+
+    /** Sends one command to screen.php over the LAN mirror's WebSocket (no server copy). */
+    private void sendLan(String command, String payload) {
+        if (!isMirrorMode() || vncView == null) {
+            return;
+        }
+        JSONObject cmd = new JSONObject();
+        try {
+            cmd.put("command", command);
+            cmd.put("payload", payload);
+        } catch (JSONException e) {
+            return;
+        }
+        vncView.evaluateJavascript(
+                "window.platnoLan && window.platnoLan.send(" + JSONObject.quote(cmd.toString()) + ")", null);
+    }
+
+    private boolean screenSettingsAvailable() {
+        return isMirrorMode() && lanConnected && screenSettings != null;
+    }
+
+    private void updateScreenSettingsButton() {
+        if (screenSettingsBtn == null) {
+            return;
+        }
+        screenSettingsBtn.setVisibility(isMirrorMode() ? View.VISIBLE : View.GONE);
+        screenSettingsBtn.setAlpha(screenSettingsAvailable() ? 1f : 0.4f);
+    }
+
+    private void openScreenSettings() {
+        if (!screenSettingsAvailable()) {
+            Toast.makeText(this, R.string.ss_unavailable, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ScreenSettingsDialog.show(this, screenSettings,
+                patch -> sendLan("settings", patch.toString()),
+                () -> remoteView.requestFocus());
+    }
+
     // ---------------------------------------------------------------- saved login
 
     /** Called from auth.php's login form (injected script) when the user submits it. */
@@ -437,6 +516,7 @@ public class MainActivity extends Activity {
         // system font scale (e.g. 110%), which enlarges the mirrored lyrics while screen.php's
         // position:fixed stanza line keeps its pixel top, so the yellow line lands on the wrong row.
         vncView.getSettings().setTextZoom(100);
+        vncView.addJavascriptInterface(new MirrorBridge(), MIRROR_BRIDGE);
         CookieManager.getInstance().setAcceptThirdPartyCookies(vncView, true);
         vncView.setWebViewClient(new WebViewClient() {
             @Override
@@ -524,6 +604,19 @@ public class MainActivity extends Activity {
         settings.setOnClickListener(v -> showSettingsDialog());
         pane.addView(settings, lp);
 
+        // Screen settings (font, colours, margins), left of the gear; needs the LAN mirror.
+        screenSettingsBtn = new ImageButton(this);
+        screenSettingsBtn.setImageResource(R.drawable.ic_text_format);
+        screenSettingsBtn.setBackgroundColor(0x66000000);
+        screenSettingsBtn.setContentDescription(getString(R.string.ss_open));
+        screenSettingsBtn.setFocusable(false);
+        screenSettingsBtn.setPadding(pad, pad, pad, pad);
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(size, size, Gravity.TOP | Gravity.END);
+        slp.setMargins(pad, pad, size + 2 * pad, pad);
+        screenSettingsBtn.setOnClickListener(v -> openScreenSettings());
+        pane.addView(screenSettingsBtn, slp);
+        updateScreenSettingsButton();
+
         return pane;
     }
 
@@ -554,6 +647,9 @@ public class MainActivity extends Activity {
         stopPreviewChecks();
         previewAttempts = 0;
         previewShown = false;
+        lanConnected = false;
+        screenSettings = null;
+        updateScreenSettingsButton();
         applyVncScale();
         vncView.loadUrl("about:blank");
         if (getKioskIp().isEmpty()) {
