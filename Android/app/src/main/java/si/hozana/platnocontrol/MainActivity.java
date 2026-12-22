@@ -433,6 +433,10 @@ public class MainActivity extends Activity {
     private FrameLayout createVncPane() {
         vncView = new WebView(this);
         configure(vncView);
+        // The preview must lay out exactly like the kiosk. WebView's default text zoom follows the
+        // system font scale (e.g. 110%), which enlarges the mirrored lyrics while screen.php's
+        // position:fixed stanza line keeps its pixel top, so the yellow line lands on the wrong row.
+        vncView.getSettings().setTextZoom(100);
         CookieManager.getInstance().setAcceptThirdPartyCookies(vncView, true);
         vncView.setWebViewClient(new WebViewClient() {
             @Override
