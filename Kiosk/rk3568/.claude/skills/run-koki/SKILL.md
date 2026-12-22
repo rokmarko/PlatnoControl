@@ -37,7 +37,7 @@ $D status     # what is built, and how stale
 |---|---|
 | Console | UART2 through the on-board CH342 USB serial, host side **`/dev/ttyACM0`**. KoKi runs the whole chain (stock DDR blob, SPL, U-Boot, kernel) at **1500000** 8N1. MYIR's vendor image uses 115200. A 115200 DDR blob made with ddrbin_tool was tried on 2026-12-18: the board still printed the DDR/SPL output at 1500000 and then stopped in SPL, so it was dropped. `KOKI_PORT` overrides the port. |
 | Ethernet | gmac0 (fe2a0000) and gmac1 (fe010000), both RGMII to a **Motorcomm YT8531S** (id 0x4f51e91a) at MDIO address 0. Delays come from the MAC (tx/rx_delay), as in MYIR's DT. Needs `CONFIG_MOTORCOMM_PHY`. Both ports run DHCP. |
-| WiFi/BT | **AP6256** module = Broadcom **BCM43456** rev C5 (SDIO 02d0:a9bf, "chip 0x4345 rev 9"). WiFi on sdmmc2, BT on uart8 (`brcm,bcm4345c5`). Firmware is not in linux-firmware; it comes from MYIR's image, see `rootfs-overlay/lib/firmware/brcm/AP6256.PROVENANCE.txt`. |
+| WiFi/BT | **AP6256** module = Broadcom **BCM43456** rev C5 (SDIO 02d0:a9bf, "chip 0x4345 rev 9"). WiFi on sdmmc2, BT on uart8 (`brcm,bcm4345c5`). Firmware is not in linux-firmware. WiFi firmware 7.45.96.201 and NVRAM V1.4 come from Rockchip's rkwifibt (Radxa mirror, develop branch), the BT patch from MYIR's image; see `rootfs-overlay/lib/firmware/brcm/AP6256.PROVENANCE.txt`. Verified 2026-12-22 on 2.4 GHz, WiFi only: 63-92 Mbit/s down, 56-61 Mbit/s up. |
 | Display | HDMI only (vp0, DCLK_VOP0 from HPLL). |
 | CPU | capped at 1416 MHz: industrial RK3568 grade, MYIR's OPP table agrees. |
 | eMMC | 14.6 GiB (`mmcblk0`). SD is `mmcblk1`, WiFi SDIO is mmc2. |
